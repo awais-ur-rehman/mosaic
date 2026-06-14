@@ -1,13 +1,14 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   View,
   Text,
   ScrollView,
   StyleSheet,
-  SafeAreaView,
   Share,
   Alert,
+  Pressable,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import QRCode from 'react-native-qrcode-svg';
@@ -15,10 +16,12 @@ import { colors, textStyles, spacing, shadow, radii } from '@/theme';
 import { Button } from '@/components/ui/Button';
 import { IconButton } from '@/components/ui/IconButton';
 import { supabase } from '@/lib/supabase';
+import { registerHostPushToken } from '@/lib/push';
 import { Ionicons } from '@expo/vector-icons';
 
 export default function DashboardScreen() {
   const { eventId } = useLocalSearchParams<{ eventId: string }>();
+  const pushRegistered = useRef(false);
 
   const { data: event, isLoading } = useQuery({
     queryKey: ['event', eventId],
@@ -34,24 +37,31 @@ export default function DashboardScreen() {
     refetchInterval: 30_000,
   });
 
+  useEffect(() => {
+    if (event && !pushRegistered.current) {
+      pushRegistered.current = true;
+      registerHostPushToken(eventId);
+    }
+  }, [event]);
+
   if (isLoading || !event) {
-    return (
-      <SafeAreaView style={styles.container}>
-        <View style={styles.loading} />
-      </SafeAreaView>
-    );
+    return <SafeAreaView style={styles.container} />;
   }
 
   const isRevealed = new Date() >= new Date(event.upload_close_at);
   const shareUrl = `https://mosaic.app/join/${event.join_code}`;
 
-  const closeDate = new Date(event.upload_close_at);
-  const closeDateStr = closeDate.toLocaleDateString('en-US', {
-    weekday: 'short', day: 'numeric', month: 'short',
-  });
-  const closeTimeStr = closeDate.toLocaleTimeString('en-US', {
-    hour: 'numeric', minute: '2-digit',
-  });
+  const closeAt = new Date(event.upload_close_at);
+  const closeDateStr = closeAt.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' });
+  const closeTimeStr = closeAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+  const now = new Date();
+  const diffMs = closeAt.getTime() - now.getTime();
+  const hoursLeft = Math.floor(diffMs / 3600000);
+  const minsLeft = Math.floor((diffMs % 3600000) / 60000);
+  const revealLabel = diffMs > 0
+    ? `Reveals in ${hoursLeft > 0 ? `${hoursLeft}h ` : ''}${minsLeft}m`
+    : 'Album revealed';
 
   const handleShare = async () => {
     try {
@@ -63,12 +73,13 @@ export default function DashboardScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
+      {/* Top bar */}
+      <View style={styles.topBar}>
         <IconButton onPress={() => router.back()} size={40}>
           <Ionicons name="chevron-back" size={20} color={colors.ink} />
         </IconButton>
         <Text style={styles.wordmark}>Mosaic</Text>
-        <IconButton size={40}>
+        <IconButton size={40} onPress={() => router.push(`/(host)/events/${eventId}/manage`)}>
           <Ionicons name="ellipsis-horizontal" size={20} color={colors.ink} />
         </IconButton>
       </View>
@@ -78,13 +89,15 @@ export default function DashboardScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {/* Event title */}
         <Text style={styles.eventName}>{event.name}</Text>
         <Text style={styles.eventMeta}>
           {closeDateStr} · closes {closeTimeStr}
         </Text>
 
+        {/* QR keepsake card */}
         <View style={styles.qrCard}>
-          <View style={styles.qrWrapper}>
+          <View style={styles.qrBox}>
             <QRCode
               value={shareUrl}
               size={200}
@@ -92,20 +105,25 @@ export default function DashboardScreen() {
               backgroundColor={colors.surface}
             />
           </View>
-          <View style={styles.linkRow}>
+          <Pressable
+            style={styles.linkPill}
+            onPress={handleShare}
+            accessibilityLabel="Copy share link"
+          >
             <Ionicons name="link" size={15} color={colors.iris} />
             <Text style={styles.linkText}>mosaic.app/join/{event.join_code}</Text>
-          </View>
+          </Pressable>
           <Text style={styles.qrHint}>Scan to join the album</Text>
         </View>
 
+        {/* Stats row */}
         <View style={styles.statsRow}>
           <View style={styles.statCard}>
             <Text style={styles.statNumber}>
               {event.guest_count}
-              {event.max_guests ? (
-                <Text style={styles.statLimit}>/{event.max_guests}</Text>
-              ) : null}
+              {event.max_guests != null
+                ? <Text style={styles.statLimit}>/{event.max_guests}</Text>
+                : null}
             </Text>
             <Text style={styles.statLabel}>guests joined</Text>
           </View>
@@ -115,22 +133,22 @@ export default function DashboardScreen() {
           </View>
         </View>
 
+        {/* Reveal countdown badge */}
         {!isRevealed && (
           <View style={styles.revealBadge}>
             <Ionicons name="time-outline" size={14} color={colors.champagneDark} />
-            <Text style={styles.revealText}>
-              Reveals {closeDateStr} at {closeTimeStr}
-            </Text>
+            <Text style={styles.revealText}>{revealLabel}</Text>
           </View>
         )}
 
+        {/* Actions */}
         <Button
           label="Share invite"
           onPress={handleShare}
           style={styles.shareBtn}
         />
 
-        <View style={styles.secondaryRow}>
+        <View style={styles.secondRow}>
           <Button
             label="Manage"
             variant="secondary"
@@ -141,29 +159,31 @@ export default function DashboardScreen() {
             label="Album ›"
             variant="secondary"
             onPress={() => router.push(`/(host)/events/${eventId}/album`)}
-            style={styles.halfBtn}
+            style={isRevealed ? styles.halfBtn : [styles.halfBtn, styles.disabledBtn] as any}
             disabled={!isRevealed}
           />
         </View>
+
+        {/* Moderation always accessible — host can view + remove photos any time */}
+        <Button
+          label={isRevealed ? 'Moderation' : 'View uploaded photos'}
+          variant="ghost"
+          onPress={() => router.push(`/(host)/events/${eventId}/moderation`)}
+          style={styles.modBtn}
+        />
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.paper,
-  },
-  loading: {
-    flex: 1,
-  },
-  header: {
+  container: { flex: 1, backgroundColor: colors.paper },
+  topBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing[4],
-    paddingTop: spacing[6],
+    paddingTop: spacing[4],
     paddingBottom: spacing[2],
   },
   wordmark: {
@@ -173,12 +193,10 @@ const styles = StyleSheet.create({
     color: colors.ink,
     letterSpacing: -0.3,
   },
-  scroll: {
-    flex: 1,
-  },
+  scroll: { flex: 1 },
   scrollContent: {
     paddingHorizontal: spacing.gutter,
-    paddingBottom: spacing[6],
+    paddingBottom: spacing[8],
     alignItems: 'center',
   },
   eventName: {
@@ -196,6 +214,7 @@ const styles = StyleSheet.create({
     color: colors.muted,
     marginTop: spacing[2],
     textAlign: 'center',
+    fontSize: 13.5,
   },
   qrCard: {
     width: '100%',
@@ -206,7 +225,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     ...shadow.medium,
   },
-  qrWrapper: {
+  qrBox: {
     width: 200,
     height: 200,
     borderRadius: radii.card,
@@ -215,7 +234,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: colors.surface,
   },
-  linkRow: {
+  linkPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
@@ -226,8 +245,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.paper,
   },
   linkText: {
-    fontFamily: 'HankenGrotesk',
-    fontWeight: '600',
+    fontFamily: 'HankenGrotesk-SemiBold',
     fontSize: 14,
     color: colors.ink,
   },
@@ -258,6 +276,8 @@ const styles = StyleSheet.create({
   statLimit: {
     fontSize: 14,
     color: '#C7C5CE',
+    fontFamily: 'SpaceGrotesk',
+    fontWeight: '400',
   },
   statLabel: {
     ...textStyles.caption,
@@ -279,16 +299,14 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.champagneDark,
   },
-  shareBtn: {
-    marginTop: spacing[4],
-  },
-  secondaryRow: {
+  shareBtn: { marginTop: spacing[4], width: '100%' },
+  secondRow: {
     flexDirection: 'row',
     gap: spacing[3],
     width: '100%',
     marginTop: spacing[3],
   },
-  halfBtn: {
-    flex: 1,
-  },
+  halfBtn: { flex: 1 },
+  disabledBtn: { opacity: 0.5 },
+  modBtn: { marginTop: spacing[2], width: '100%' },
 });

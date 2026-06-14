@@ -3,10 +3,10 @@ import {
   View,
   Text,
   StyleSheet,
-  SafeAreaView,
   Pressable,
   Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { FlashList } from '@shopify/flash-list';
@@ -35,11 +35,17 @@ export default function ModerationScreen() {
 
   const { mutate: deletePhoto } = useMutation({
     mutationFn: async (photoId: string) => {
-      const { error } = await supabase.from('photos').delete().eq('id', photoId);
+      const { data: { session } } = await supabase.auth.getSession();
+      const { data, error } = await supabase.functions.invoke('delete-photo', {
+        body: { photoId },
+        headers: { Authorization: `Bearer ${session?.access_token}` },
+      });
       if (error) throw error;
+      if (data?.error) throw new Error(data.error);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['moderation-photos', eventId] });
+      qc.invalidateQueries({ queryKey: ['event', eventId] });
     },
     onError: (err: Error) => Alert.alert('Error', err.message),
   });
@@ -70,7 +76,7 @@ export default function ModerationScreen() {
         renderItem={({ item }) => (
           <View style={styles.tile}>
             <Image
-              source={{ uri: `https://res.cloudinary.com/demo/image/upload/${item.public_id}` }}
+              source={{ uri: `https://res.cloudinary.com/${process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME}/image/upload/c_fill,w_300,h_300,g_auto,f_auto,q_auto/${item.public_id}` }}
               style={styles.photo}
               contentFit="cover"
               transition={200}

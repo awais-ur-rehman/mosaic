@@ -7,7 +7,6 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.mosaic.app"
@@ -35,14 +34,15 @@
           "cameraPermission": "Mosaic needs your camera to take photos for the album."
         }
       ],
+      "expo-splash-screen",
       [
-        "expo-notifications",
+        "expo-media-library",
         {
-          "icon": "./assets/icon.png",
-          "color": "#6750E8"
+          "photosPermission": "Mosaic saves album photos to your library.",
+          "savePhotosPermission": "Mosaic saves album photos to your library.",
+          "isAccessMediaLocationEnabled": false
         }
-      ],
-      "expo-splash-screen"
+      ]
     ],
     "experiments": {
       "typedRoutes": true

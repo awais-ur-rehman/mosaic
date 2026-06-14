@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { colors, radii, textStyles, spacing } from '@/theme';
 
-interface TextInputProps extends RNTextInputProps {
+interface TextInputProps extends Omit<RNTextInputProps, 'style'> {
   label?: string;
   style?: ViewStyle;
 }

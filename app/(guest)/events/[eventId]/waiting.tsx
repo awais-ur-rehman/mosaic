@@ -1,64 +1,70 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  SafeAreaView,
-  Pressable,
   Animated,
+  Pressable,
+  Image,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
-import { Image } from 'expo-image';
 import { colors, textStyles, spacing } from '@/theme';
 import { supabase } from '@/lib/supabase';
+import { getDeviceToken } from '@/lib/device-token';
+import * as SecureStore from 'expo-secure-store';
 
-const STACKED_URLS: [string, string, string] = [
+const STACK_URLS: [string, string, string] = [
   'https://images.unsplash.com/photo-1511285560929-80b456fea0bc?w=420&q=70&auto=format&fit=crop',
   'https://images.unsplash.com/photo-1465495976277-4387d4b0b4c6?w=420&q=70&auto=format&fit=crop',
   'https://images.unsplash.com/photo-1519225421980-715cb0215aed?w=420&q=70&auto=format&fit=crop',
 ];
 
-function useLiveCountdown(targetDate: Date | null) {
-  const [remaining, setRemaining] = useState({ h: '00', m: '00', s: '00' });
-  const [revealed, setRevealed] = useState(false);
+function pad(n: number) {
+  return String(n).padStart(2, '0');
+}
+
+function useCountdown(target: Date | null) {
+  const [parts, setParts] = useState({ h: '00', m: '00', s: '00' });
+  const [expired, setExpired] = useState(false);
 
   useEffect(() => {
-    if (!targetDate) return;
+    if (!target) return;
 
     const tick = () => {
-      const diff = Math.max(0, targetDate.getTime() - Date.now());
-      if (diff === 0) {
-        setRevealed(true);
+      const diff = target.getTime() - Date.now();
+      if (diff <= 0) {
+        setParts({ h: '00', m: '00', s: '00' });
+        setExpired(true);
         return;
       }
-      const totalSeconds = Math.floor(diff / 1000);
-      const pad = (n: number) => String(n).padStart(2, '0');
-      setRemaining({
-        h: pad(Math.floor(totalSeconds / 3600)),
-        m: pad(Math.floor((totalSeconds % 3600) / 60)),
-        s: pad(totalSeconds % 60),
+      const total = Math.floor(diff / 1000);
+      setParts({
+        h: pad(Math.floor(total / 3600)),
+        m: pad(Math.floor((total % 3600) / 60)),
+        s: pad(total % 60),
       });
     };
 
     tick();
-    const interval = setInterval(tick, 1000);
-    return () => clearInterval(interval);
-  }, [targetDate]);
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [target]);
 
-  return { remaining, revealed };
+  return { parts, expired };
 }
 
 export default function WaitingScreen() {
   const { eventId } = useLocalSearchParams<{ eventId: string }>();
-  const floatAnim = React.useRef(new Animated.Value(0)).current;
+  const floatAnim = useRef(new Animated.Value(0)).current;
 
   const { data: event } = useQuery({
     queryKey: ['event', eventId],
     queryFn: async () => {
       const { data, error } = await supabase
         .from('events')
-        .select('name, upload_close_at, photo_count')
+        .select('name, upload_close_at')
         .eq('id', eventId)
         .single();
       if (error) throw error;
@@ -70,17 +76,29 @@ export default function WaitingScreen() {
   const { data: myCount = 0 } = useQuery({
     queryKey: ['my-photo-count', eventId],
     queryFn: async () => {
+      const deviceToken = await getDeviceToken();
+      const guestId = await SecureStore.getItemAsync(`guest_id_${eventId}`);
+      if (!guestId) return 0;
       const { count } = await supabase
         .from('photos')
         .select('*', { count: 'exact', head: true })
-        .eq('event_id', eventId);
+        .eq('event_id', eventId)
+        .eq('guest_id', guestId);
       return count ?? 0;
     },
   });
 
   const closeDate = event ? new Date(event.upload_close_at) : null;
-  const { remaining, revealed } = useLiveCountdown(closeDate);
+  const { parts, expired } = useCountdown(closeDate);
 
+  // Redirect to album on reveal
+  useEffect(() => {
+    if (expired) {
+      router.replace({ pathname: '/(guest)/events/[eventId]/reveal' as any, params: { eventId } });
+    }
+  }, [expired]);
+
+  // Floating seal animation
   useEffect(() => {
     Animated.loop(
       Animated.sequence([
@@ -90,54 +108,53 @@ export default function WaitingScreen() {
     ).start();
   }, []);
 
-  useEffect(() => {
-    if (revealed) {
-      router.replace(`/(guest)/events/${eventId}/album`);
-    }
-  }, [revealed]);
-
   return (
     <SafeAreaView style={styles.container}>
       <Text style={styles.wordmark}>Mosaic</Text>
 
       <View style={styles.content}>
+        {/* Sealed stacked cover */}
         <View style={styles.stackContainer}>
           <Image
-            source={{ uri: STACKED_URLS[0] }}
+            source={{ uri: STACK_URLS[0] }}
             style={[styles.stackPhoto, { left: 2, top: 34, transform: [{ rotate: '-8deg' }] }]}
-            contentFit="cover"
           />
           <Image
-            source={{ uri: STACKED_URLS[1] }}
+            source={{ uri: STACK_URLS[1] }}
             style={[styles.stackPhoto, { right: 2, top: 26, transform: [{ rotate: '8deg' }] }]}
-            contentFit="cover"
           />
           <Image
-            source={{ uri: STACKED_URLS[2] }}
-            style={[styles.stackPhoto, { left: 27, top: 12, width: 146, height: 182, transform: [{ rotate: '-1deg' }] }]}
-            contentFit="cover"
+            source={{ uri: STACK_URLS[2] }}
+            style={[styles.stackPhoto, styles.stackPhotoTop, { left: 27, top: 12, transform: [{ rotate: '-1deg' }] }]}
           />
+
+          {/* Gold seal — floats */}
           <Animated.View style={[styles.seal, { transform: [{ translateY: floatAnim }] }]}>
             <Text style={styles.sealStar}>✦</Text>
           </Animated.View>
         </View>
 
+        {/* Countdown */}
         <Text style={styles.opensLabel}>Opens in</Text>
         <Text style={styles.countdown}>
-          {remaining.h} : {remaining.m} : {remaining.s}
+          {parts.h} : {parts.m} : {parts.s}
         </Text>
 
-        <Text style={styles.photoCount}>Your {myCount} photos are in.</Text>
+        {/* Status */}
+        <Text style={styles.photoCount}>
+          Your {myCount} {myCount === 1 ? 'photo' : 'photos'} {myCount === 1 ? 'is' : 'are'} in.
+        </Text>
         <Text style={styles.nudgeText}>
           You'll get a nudge the moment the album opens. Until then, it's a surprise.
         </Text>
       </View>
 
+      {/* Add more photos */}
       <Pressable
-        style={styles.uploadBtn}
-        onPress={() => router.push(`/(guest)/events/${eventId}/upload`)}
+        style={styles.addMoreBtn}
+        onPress={() => router.push({ pathname: '/(guest)/events/[eventId]/upload', params: { eventId } })}
       >
-        <Text style={styles.uploadBtnText}>← Add more photos</Text>
+        <Text style={styles.addMoreText}>← Add more photos</Text>
       </Pressable>
     </SafeAreaView>
   );
@@ -155,7 +172,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: colors.ink,
     letterSpacing: -0.3,
-    paddingTop: 60,
+    paddingTop: spacing[6],
   },
   content: {
     flex: 1,
@@ -176,12 +193,17 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderWidth: 5,
     borderColor: '#fff',
+    shadowColor: '#141318',
+    shadowOffset: { width: 0, height: 16 },
+    shadowOpacity: 0.16,
+    shadowRadius: 32,
+    elevation: 8,
   },
+  stackPhotoTop: { width: 146, height: 182 },
   seal: {
     position: 'absolute',
-    left: '50%',
+    left: 67,
     top: 0,
-    marginLeft: -33,
     width: 66,
     height: 66,
     borderRadius: 33,
@@ -195,13 +217,9 @@ const styles = StyleSheet.create({
     shadowRadius: 26,
     elevation: 10,
   },
-  sealStar: {
-    color: '#fff',
-    fontSize: 24,
-  },
+  sealStar: { color: '#fff', fontSize: 24 },
   opensLabel: {
-    fontFamily: 'HankenGrotesk',
-    fontWeight: '600',
+    fontFamily: 'HankenGrotesk-SemiBold',
     fontSize: 11,
     letterSpacing: 2,
     textTransform: 'uppercase',
@@ -214,10 +232,10 @@ const styles = StyleSheet.create({
     color: colors.champagne,
     letterSpacing: 1,
     marginTop: spacing[2],
+    fontVariant: ['tabular-nums'],
   },
   photoCount: {
-    fontFamily: 'HankenGrotesk',
-    fontWeight: '600',
+    fontFamily: 'HankenGrotesk-SemiBold',
     fontSize: 16,
     color: colors.ink,
     marginTop: spacing[5],
@@ -228,8 +246,9 @@ const styles = StyleSheet.create({
     marginTop: spacing[2],
     textAlign: 'center',
     lineHeight: 22,
+    maxWidth: 260,
   },
-  uploadBtn: {
+  addMoreBtn: {
     marginBottom: 34,
     backgroundColor: colors.surface,
     borderRadius: 999,
@@ -241,9 +260,8 @@ const styles = StyleSheet.create({
     shadowRadius: 22,
     elevation: 4,
   },
-  uploadBtnText: {
-    fontFamily: 'HankenGrotesk',
-    fontWeight: '600',
+  addMoreText: {
+    fontFamily: 'HankenGrotesk-SemiBold',
     fontSize: 14.5,
     color: colors.iris,
   },

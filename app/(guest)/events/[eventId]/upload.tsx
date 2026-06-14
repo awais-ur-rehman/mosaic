@@ -1,47 +1,64 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  SafeAreaView,
   Pressable,
   Alert,
-  ScrollView,
+  FlatList,
+  ActivityIndicator,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
-import * as ImageManipulator from 'expo-image-manipulator';
 import { Image } from 'expo-image';
 import { colors, textStyles, spacing, radii, shadow } from '@/theme';
+import { Button } from '@/components/ui/Button';
 import { IconButton } from '@/components/ui/IconButton';
-import { QuotaCounter } from '@/components/QuotaCounter';
 import { Toast } from '@/components/ui/Toast';
+import { useToast } from '@/hooks/useToast';
 import { supabase } from '@/lib/supabase';
 import { getDeviceToken } from '@/lib/device-token';
+import { registerGuestPushToken } from '@/lib/push';
+import { uploadGuestPhoto } from '@/lib/cloudinary-upload';
 import * as SecureStore from 'expo-secure-store';
 import { Ionicons } from '@expo/vector-icons';
 
 const MAX_PHOTOS = 20;
-const MAX_DIMENSION = 1600;
-const COMPRESS_QUALITY = 0.75;
 
 export default function UploadScreen() {
   const { eventId } = useLocalSearchParams<{ eventId: string }>();
   const qc = useQueryClient();
-  const [toast, setToast] = useState<string | null>(null);
-  const [uploadingIds, setUploadingIds] = useState<Set<string>>(new Set());
+  const { toast, show: showToast, success: toastSuccess, error: toastError } = useToast();
+  const [uploading, setUploading] = useState(false);
+  const [pushRegistered, setPushRegistered] = useState(false);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 1800);
-  };
+  
 
   const { data: guestData } = useQuery({
     queryKey: ['guest-session', eventId],
     queryFn: async () => {
       const deviceToken = await getDeviceToken();
-      const guestId = await SecureStore.getItemAsync(`guest_id_${eventId}`);
+
+      // Try SecureStore first (fastest)
+      let guestId = await SecureStore.getItemAsync(`guest_id_${eventId}`);
+
+      // Fallback: call get_guest_by_token RPC (guests table has no direct anon policy)
+      if (!guestId) {
+        const { data } = await supabase
+          .rpc('get_guest_by_token' as any, {
+            p_event_id: eventId,
+            p_device_token: deviceToken,
+          });
+
+        const row = Array.isArray(data) ? data[0] : data;
+        if (row?.id) {
+          guestId = row.id;
+          await SecureStore.setItemAsync(`guest_id_${eventId}`, row.id);
+        }
+      }
+
       return { deviceToken, guestId };
     },
   });
@@ -60,27 +77,14 @@ export default function UploadScreen() {
       return data;
     },
     enabled: !!guestData?.guestId,
+    refetchOnWindowFocus: true,
   });
 
-  const { data: event } = useQuery({
-    queryKey: ['event', eventId],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from('events')
-        .select('upload_close_at')
-        .eq('id', eventId)
-        .single();
-      if (error) throw error;
-      return data;
-    },
-  });
-
-  const { mutate: deleteMyPhoto } = useMutation({
+  const { mutate: deletePhoto } = useMutation({
     mutationFn: async (photoId: string) => {
       const deviceToken = await getDeviceToken();
-      const { error } = await supabase.rpc('delete_my_photo', {
-        p_photo_id: photoId,
-        p_device_token: deviceToken,
+      const { data, error } = await supabase.functions.invoke('delete-photo', {
+        body: { photoId, deviceToken },
       });
       if (error) throw error;
     },
@@ -97,163 +101,207 @@ export default function UploadScreen() {
       return;
     }
 
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert(
+        'Photos access needed',
+        'Mosaic needs access to your photos to upload them.',
+        [{ text: 'OK' }]
+      );
+      return;
+    }
+
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ['images'] as any,
       allowsMultipleSelection: false,
       quality: 1,
     });
 
-    if (result.canceled || !result.assets[0]) return;
+    if (result.canceled || !result.assets[0] || !guestData) return;
 
-    const asset = result.assets[0];
-    const tempId = Date.now().toString();
-
-    setUploadingIds((prev) => new Set([...prev, tempId]));
-
+    setUploading(true);
     try {
-      const compressed = await ImageManipulator.manipulateAsync(
-        asset.uri,
-        [{ resize: { width: MAX_DIMENSION } }],
-        { compress: COMPRESS_QUALITY, format: ImageManipulator.SaveFormat.JPEG }
+      const cloudData = await uploadGuestPhoto(
+        result.assets[0].uri,
+        eventId,
+        guestData.deviceToken
       );
 
-      const deviceToken = await getDeviceToken();
-
-      const { data: uploadConfig, error: uploadError } = await supabase.functions.invoke(
-        'request-upload',
-        { body: { eventId, deviceToken } }
-      );
-
-      if (uploadError) throw uploadError;
-
-      const formData = new FormData();
-      formData.append('file', { uri: compressed.uri, type: 'image/jpeg', name: 'photo.jpg' } as any);
-      formData.append('api_key', uploadConfig.apiKey);
-      formData.append('timestamp', uploadConfig.timestamp);
-      formData.append('signature', uploadConfig.signature);
-      formData.append('folder', uploadConfig.folder);
-      formData.append('public_id', uploadConfig.publicId);
-      formData.append('upload_preset', uploadConfig.uploadPreset);
-
-      const cloudinaryRes = await fetch(
-        `https://api.cloudinary.com/v1_1/${uploadConfig.cloudName}/image/upload`,
-        { method: 'POST', body: formData }
-      );
-
-      if (!cloudinaryRes.ok) throw new Error('Upload failed');
-      const cloudinaryData = await cloudinaryRes.json();
-
-      const guestId = await SecureStore.getItemAsync(`guest_id_${eventId}`);
-      const { error: dbError } = await supabase.from('photos').insert({
-        event_id: eventId,
-        guest_id: guestId!,
-        public_id: cloudinaryData.public_id,
-        version: cloudinaryData.version,
-        format: cloudinaryData.format,
-        width: cloudinaryData.width,
-        height: cloudinaryData.height,
-        bytes: cloudinaryData.bytes,
+      const { error } = await supabase.rpc('insert_photo', {
+        p_event_id:     eventId,
+        p_device_token: guestData.deviceToken,
+        p_public_id:    cloudData.public_id,
+        p_version:      cloudData.version,
+        p_format:       cloudData.format,
+        p_width:        cloudData.width,
+        p_height:       cloudData.height,
+        p_bytes:        cloudData.bytes,
       });
 
-      if (dbError) throw dbError;
+      if (error) {
+        if (error.message.includes('QUOTA_EXCEEDED')) {
+          showToast("You've used all 20 photos");
+        } else if (error.message.includes('UPLOADS_CLOSED')) {
+          showToast('Uploads are closed — album revealed!');
+        } else if (error.message.includes('NOT_A_PARTICIPANT')) {
+          showToast('Join the event first before uploading');
+        } else {
+          throw error;
+        }
+        return;
+      }
 
       qc.invalidateQueries({ queryKey: ['my-photos', eventId] });
       showToast('Photo added');
-    } catch (err: any) {
-      const msg = err?.message ?? 'Upload failed';
-      if (msg.includes('QUOTA_EXCEEDED')) {
-        showToast("You've used all 20 photos");
-      } else {
-        Alert.alert('Upload failed', msg);
+
+      // Register push token after first successful upload
+      if (!pushRegistered) {
+        setPushRegistered(true);
+        registerGuestPushToken(eventId, guestData.deviceToken);
       }
+    } catch (err: any) {
+      const msg = err?.message ?? 'Something went wrong';
+      console.error('[Upload]', msg);
+      Alert.alert('Upload failed', msg);
     } finally {
-      setUploadingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(tempId);
-        return next;
-      });
+      setUploading(false);
     }
   };
 
   const used = myPhotos.length;
+  const left = MAX_PHOTOS - used;
+  const quotaColor = left <= 0 ? colors.critical : left <= 3 ? colors.champagneDark : colors.ink;
+  const quotaBg = left <= 0 ? colors.criticalTint : left <= 3 ? colors.champagneTint : colors.surface;
+
+  // Guard — no guest record means they haven't joined this event
+  if (guestData && !guestData.guestId) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 }}>
+          <Text style={{ fontFamily: 'SpaceGrotesk', fontWeight: '700', fontSize: 22, color: colors.ink, textAlign: 'center', marginBottom: 12 }}>
+            Join the event first
+          </Text>
+          <Text style={{ fontFamily: 'HankenGrotesk', fontSize: 15, color: colors.muted, textAlign: 'center', lineHeight: 22 }}>
+            Scan the QR code or enter the event code to join before uploading photos.
+          </Text>
+          <View style={{ height: 24 }} />
+          <Button label="Join an event" onPress={() => router.replace('/(guest)/join')} />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  type GridItem = { type: 'add' } | { type: 'photo'; id: string; public_id: string };
+  const gridData: GridItem[] = [
+    { type: 'add' },
+    ...myPhotos.map((p) => ({ type: 'photo' as const, id: p.id, public_id: p.public_id })),
+  ];
 
   return (
     <SafeAreaView style={styles.container}>
+      {/* Header */}
       <View style={styles.header}>
         <IconButton onPress={() => router.back()} size={40}>
           <Ionicons name="chevron-back" size={20} color={colors.ink} />
         </IconButton>
-        <Text style={styles.headerTitle}>Add your photos</Text>
+        <Text style={styles.title}>Add your photos</Text>
         <View style={{ width: 40 }} />
       </View>
 
+      {/* Quota pill */}
       <View style={styles.quotaRow}>
-        <QuotaCounter used={used} />
+        <View style={[styles.quotaPill, { backgroundColor: quotaBg }]}>
+          <Ionicons name="camera-outline" size={15} color={quotaColor} />
+          <Text style={[styles.quotaText, { color: quotaColor }]}>
+            {left} of {MAX_PHOTOS} left
+          </Text>
+        </View>
       </View>
 
-      <ScrollView
-        style={styles.scroll}
+      {/* Photo grid */}
+      <FlatList
+        data={gridData}
+        numColumns={2}
+        keyExtractor={(item) => (item.type === 'add' ? 'add' : item.id)}
         contentContainerStyle={styles.grid}
+        columnWrapperStyle={styles.row}
         showsVerticalScrollIndicator={false}
-      >
-        <Pressable style={styles.addTile} onPress={handleAddPhoto}>
-          <Ionicons name="add" size={26} color={colors.iris} />
-          <Text style={styles.addLabel}>Add photo</Text>
-        </Pressable>
+        renderItem={({ item }) => {
+          if (item.type === 'add') {
+            return (
+              <Pressable style={styles.addTile} onPress={handleAddPhoto} disabled={uploading}>
+                {uploading ? (
+                  <ActivityIndicator color={colors.iris} />
+                ) : (
+                  <>
+                    <Ionicons name="add" size={26} color={colors.iris} />
+                    <Text style={styles.addLabel}>Add photo</Text>
+                  </>
+                )}
+              </Pressable>
+            );
+          }
 
-        {myPhotos.map((photo, index) => (
-          <View key={photo.id} style={styles.photoTile}>
-            <Image
-              source={{ uri: `https://res.cloudinary.com/demo/image/upload/c_fill,w_300,h_300,f_auto,q_auto/${photo.public_id}` }}
-              style={styles.photoImg}
-              contentFit="cover"
-              transition={200}
-            />
-            <Pressable
-              style={styles.deleteBtn}
-              onPress={() => deleteMyPhoto(photo.id)}
-              hitSlop={8}
-            >
-              <Ionicons name="close" size={14} color="#fff" />
-            </Pressable>
-          </View>
-        ))}
-      </ScrollView>
+          const cloudName = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
+          const thumbUrl = `https://res.cloudinary.com/${cloudName}/image/upload/c_fill,w_300,h_300,g_auto,f_auto,q_auto/${item.public_id}`;
 
-      <View style={styles.captureBar}>
-        <IconButton variant="dark" size={38} style={styles.captureAction}>
-          <Ionicons name="flash-outline" size={22} color="#fff" />
-        </IconButton>
-        <Pressable style={styles.shutterBtn} onPress={handleAddPhoto}>
-          <View style={styles.shutterInner} />
-        </Pressable>
-        <Pressable
-          style={styles.waitingBtn}
-          onPress={() => router.push(`/(guest)/events/${eventId}/waiting`)}
-        >
-          <Text style={styles.waitingText}>Waiting →</Text>
-        </Pressable>
+          return (
+            <View style={styles.photoTile}>
+              <Image source={{ uri: thumbUrl }} style={styles.photoImg} contentFit="cover" transition={200} />
+              <Pressable
+                style={styles.deleteBtn}
+                onPress={() => deletePhoto(item.id)}
+                hitSlop={8}
+              >
+                <Ionicons name="close" size={14} color="#fff" />
+              </Pressable>
+            </View>
+          );
+        }}
+      />
+
+      {/* Bottom bar */}
+      <View style={styles.bottomBar}>
+        <View style={styles.bottomInner}>
+          <IconButton
+            onPress={() => router.push('/(guest)/scan' as any)}
+            size={38}
+            style={styles.barAction}
+          >
+            <Ionicons name="qr-code-outline" size={20} color="#fff" />
+          </IconButton>
+
+          <Pressable style={styles.shutter} onPress={handleAddPhoto} disabled={uploading}>
+            <View style={styles.shutterInner} />
+          </Pressable>
+
+          <Pressable
+            style={styles.barAction}
+            onPress={() => router.push({ pathname: '/(guest)/events/[eventId]/waiting', params: { eventId } })}
+          >
+            <Ionicons name="time-outline" size={22} color="#fff" />
+          </Pressable>
+        </View>
       </View>
 
-      <Toast message={toast} />
+      <Toast message={toast.message} variant={toast.variant} />
     </SafeAreaView>
   );
 }
 
+const TILE_GAP = 8;
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.paper,
-  },
+  container: { flex: 1, backgroundColor: colors.paper },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing[4],
-    paddingTop: spacing[6],
+    paddingTop: spacing[4],
     paddingBottom: spacing[2],
   },
-  headerTitle: {
+  title: {
     fontFamily: 'SpaceGrotesk',
     fontWeight: '600',
     fontSize: 18,
@@ -263,19 +311,31 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: spacing[2],
   },
-  scroll: {
-    flex: 1,
+  quotaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingVertical: 7,
+    paddingHorizontal: 16,
+    borderRadius: radii.pill,
+    ...shadow.soft,
+  },
+  quotaText: {
+    fontFamily: 'HankenGrotesk-SemiBold',
+    fontSize: 14,
   },
   grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
     paddingHorizontal: spacing[4],
-    paddingBottom: 150,
-    gap: 8,
+    paddingBottom: 130,
+    paddingTop: spacing[2],
+  },
+  row: {
+    gap: TILE_GAP,
+    marginBottom: TILE_GAP,
   },
   addTile: {
-    width: '48%',
-    aspectRatio: 0.85,
+    flex: 1,
+    aspectRatio: 1 / 1.15,
     borderRadius: radii.photo,
     borderWidth: 1.6,
     borderStyle: 'dashed',
@@ -286,22 +346,18 @@ const styles = StyleSheet.create({
     gap: 9,
   },
   addLabel: {
-    fontFamily: 'HankenGrotesk',
-    fontWeight: '600',
+    fontFamily: 'HankenGrotesk-SemiBold',
     fontSize: 13,
     color: colors.iris,
   },
   photoTile: {
-    width: '48%',
-    aspectRatio: 0.85,
+    flex: 1,
+    aspectRatio: 1 / 1.15,
     borderRadius: radii.photo,
     overflow: 'hidden',
     position: 'relative',
   },
-  photoImg: {
-    width: '100%',
-    height: '100%',
-  },
+  photoImg: { width: '100%', height: '100%' },
   deleteBtn: {
     position: 'absolute',
     top: 7,
@@ -313,55 +369,46 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  captureBar: {
+  bottomBar: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 26,
-    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 30,
   },
-  captureBarInner: {
+  bottomInner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 30,
     backgroundColor: 'rgba(20,19,24,0.82)',
-    borderRadius: 999,
+    borderRadius: radii.pill,
     paddingVertical: 13,
     paddingHorizontal: 26,
     ...shadow.medium,
   },
-  captureAction: {
+  barAction: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: 'transparent',
     shadowOpacity: 0,
     elevation: 0,
   },
-  shutterBtn: {
+  shutter: {
     width: 62,
     height: 62,
     borderRadius: 31,
     borderWidth: 4,
     borderColor: 'rgba(255,255,255,0.35)',
-    backgroundColor: colors.surface,
+    backgroundColor: '#fff',
     alignItems: 'center',
     justifyContent: 'center',
-    ...shadow.soft,
   },
   shutterInner: {
     width: 50,
     height: 50,
     borderRadius: 25,
-    backgroundColor: colors.surface,
-  },
-  waitingBtn: {
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-  },
-  waitingText: {
-    ...textStyles.caption,
-    fontWeight: '600',
-    color: colors.iris,
+    backgroundColor: '#fff',
   },
 });

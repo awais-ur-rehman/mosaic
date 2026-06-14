@@ -224,6 +224,31 @@ export interface Database {
         };
         Returns: undefined;
       };
+      insert_photo: {
+        Args: {
+          p_event_id: string;
+          p_device_token: string;
+          p_public_id: string;
+          p_version: number;
+          p_format: string;
+          p_width: number;
+          p_height: number;
+          p_bytes: number;
+        };
+        Returns: {
+          id: string;
+          event_id: string;
+          guest_id: string;
+          public_id: string;
+          version: number | null;
+          format: string | null;
+          width: number | null;
+          height: number | null;
+          bytes: number | null;
+          delivery_type: string;
+          created_at: string;
+        };
+      };
     };
   };
 }

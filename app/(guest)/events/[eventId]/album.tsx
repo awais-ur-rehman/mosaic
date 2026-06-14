@@ -1,23 +1,57 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  SafeAreaView,
   Pressable,
+  Dimensions,
+  Alert,
+  FlatList,
+  Modal,
+  StatusBar,
 } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, router } from 'expo-router';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { FlashList } from '@shopify/flash-list';
+import { useQuery, useInfiniteQuery } from '@tanstack/react-query';
 import { Image } from 'expo-image';
 import { colors, textStyles, spacing, radii } from '@/theme';
 import { IconButton } from '@/components/ui/IconButton';
+import { Toast } from '@/components/ui/Toast';
+import { useToast } from '@/hooks/useToast';
 import { supabase } from '@/lib/supabase';
 import { getDeviceToken } from '@/lib/device-token';
 import { Ionicons } from '@expo/vector-icons';
 
+const { width: SCREEN_W } = Dimensions.get('window');
+const TILE_GAP = 8;
+const TILE_W = (SCREEN_W - 28 - TILE_GAP) / 2;
+const CLOUD = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
+
+function thumbUrl(publicId: string) {
+  return `https://res.cloudinary.com/${CLOUD}/image/upload/c_fill,w_300,h_300,g_auto,f_auto,q_auto/${publicId}`;
+}
+
+function fullUrl(publicId: string) {
+  return `https://res.cloudinary.com/${CLOUD}/image/upload/w_1600,f_auto,q_auto/${publicId}`;
+}
+
+type AlbumPhoto = {
+  id: string;
+  public_id: string;
+  guest_id: string;
+  created_at: string;
+};
+
 export default function GuestAlbumScreen() {
   const { eventId } = useLocalSearchParams<{ eventId: string }>();
+  const insets = useSafeAreaInsets();
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [saved, setSaved] = useState<Set<string>>(new Set());
+  const { toast, success: toastSuccess, error: toastError } = useToast();
+
+  const showToast = useCallback((msg: string) => {
+    toastSuccess(msg);
+  }, []);
 
   const { data: event } = useQuery({
     queryKey: ['event', eventId],
@@ -32,129 +66,186 @@ export default function GuestAlbumScreen() {
     },
   });
 
-  const { data: albumData, fetchNextPage, hasNextPage } = useInfiniteQuery({
+  const { data, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
     queryKey: ['album-photos', eventId],
     queryFn: async ({ pageParam }) => {
       const deviceToken = await getDeviceToken();
-      const { data, error } = await supabase.functions.invoke('sign-delivery-urls', {
-        body: { eventId, deviceToken, after: pageParam, limit: 50 },
+      const { data: rows, error } = await supabase.rpc('list_album_photos', {
+        p_event_id: eventId,
+        p_device_token: deviceToken,
+        p_after: pageParam ?? null,
+        p_limit: 50,
       });
       if (error) throw error;
-      return data as { photos: Array<{ id: string; url: string; guestName: string; createdAt: string }>; nextCursor: string | null };
+      const photos = (rows ?? []) as AlbumPhoto[];
+      const nextCursor = photos.length === 50 ? photos[photos.length - 1].created_at : null;
+      return { photos, nextCursor };
     },
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
   });
 
-  const photos = albumData?.pages.flatMap((p) => p.photos) ?? [];
+  const photos = data?.pages.flatMap((p) => p.photos) ?? [];
 
-  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const handleSave = async (photo: AlbumPhoto) => {
+    try {
+      const MediaLibrary = await import('expo-media-library');
+      const { status } = await MediaLibrary.requestPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission needed', 'Allow Mosaic to save photos to your library.');
+        return;
+      }
+      await MediaLibrary.saveToLibraryAsync(fullUrl(photo.public_id));
+      setSaved((prev) => new Set([...prev, photo.id]));
+      showToast('Saved to your photos');
+    } catch {
+      toastError('Could not save photo');
+    }
+  };
+
+  const viewer = viewerIndex !== null ? photos[viewerIndex] : null;
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <IconButton onPress={() => router.back()} variant="dark" size={42}>
-          <Ionicons name="chevron-back" size={20} color="#fff" />
-        </IconButton>
-        <View style={styles.headerCenter}>
-          <Text style={styles.eventName}>{event?.name}</Text>
-          <Text style={styles.eventMeta}>
-            {event?.photo_count ?? 0} photos · {event?.guest_count ?? 0} guests
-          </Text>
-        </View>
-        <IconButton variant="dark" size={42}>
-          <Ionicons name="ellipsis-horizontal" size={20} color="#fff" />
-        </IconButton>
-      </View>
+    <View style={styles.container}>
+      <StatusBar barStyle="light-content" />
 
-      <FlashList
+      <SafeAreaView edges={['top']}>
+        <View style={styles.header}>
+          <IconButton onPress={() => router.back()} variant="dark" size={42}>
+            <Ionicons name="chevron-back" size={20} color="#fff" />
+          </IconButton>
+          <View style={styles.headerCenter}>
+            <Text style={styles.eventName} numberOfLines={1}>{event?.name}</Text>
+            <Text style={styles.eventMeta}>
+              {event?.photo_count ?? 0} photos · {event?.guest_count ?? 0} guests
+            </Text>
+          </View>
+          {/* Slideshow button */}
+          <IconButton
+            onPress={() => router.push({
+              pathname: '/(guest)/events/[eventId]/slideshow' as any,
+              params: { eventId },
+            })}
+            variant="dark"
+            size={42}
+          >
+            <Ionicons name="play-circle-outline" size={22} color="#fff" />
+          </IconButton>
+        </View>
+      </SafeAreaView>
+
+      <FlatList
         data={photos}
         numColumns={2}
-        contentContainerStyle={styles.listContent}
-        onEndReached={() => hasNextPage && fetchNextPage()}
+        keyExtractor={(item) => item.id}
+        contentContainerStyle={[styles.grid, { paddingBottom: insets.bottom + 24 }]}
+        columnWrapperStyle={styles.row}
+        showsVerticalScrollIndicator={false}
+        onEndReached={() => hasNextPage && !isFetchingNextPage && fetchNextPage()}
         onEndReachedThreshold={0.5}
         renderItem={({ item, index }) => (
-          <Pressable style={styles.tile} onPress={() => setSelectedIndex(index)}>
+          <Pressable onPress={() => setViewerIndex(index)} style={styles.tile}>
             <Image
-              source={{ uri: item.url }}
-              style={styles.photo}
+              source={{ uri: thumbUrl(item.public_id) }}
+              style={[styles.tileImg, { height: TILE_W * (index % 3 === 1 ? 1.3 : 0.95) }]}
               contentFit="cover"
               transition={200}
             />
           </Pressable>
         )}
-        keyExtractor={(item) => item.id}
+        ListEmptyComponent={
+          <View style={styles.emptyState}>
+            <Text style={styles.emptyText}>Loading album…</Text>
+          </View>
+        }
       />
 
-      {selectedIndex !== null && (
-        <View style={styles.viewer}>
-          <View style={styles.viewerHeader}>
-            <IconButton onPress={() => setSelectedIndex(null)} variant="dark" size={42}>
-              <Ionicons name="chevron-back" size={20} color="#fff" />
-            </IconButton>
-            <IconButton variant="dark" size={42}>
-              <Ionicons name="ellipsis-horizontal" size={20} color="#fff" />
-            </IconButton>
-          </View>
+      {/* Photo viewer modal */}
+      <Modal
+        visible={viewerIndex !== null}
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setViewerIndex(null)}
+      >
+        <View style={styles.viewerContainer}>
+          <StatusBar barStyle="light-content" />
 
-          <Image
-            source={{ uri: photos[selectedIndex]?.url }}
-            style={styles.viewerPhoto}
-            contentFit="contain"
-            transition={200}
-          />
-
-          <View style={styles.viewerFooter}>
-            <View>
-              <Text style={styles.viewerName}>{photos[selectedIndex]?.guestName}</Text>
-              <Text style={styles.viewerTime}>
-                {photos[selectedIndex]?.createdAt
-                  ? new Date(photos[selectedIndex].createdAt).toLocaleTimeString('en-US', {
-                      hour: 'numeric',
-                      minute: '2-digit',
-                    })
-                  : ''}
-              </Text>
-            </View>
-            <View style={styles.navRow}>
-              <IconButton
-                onPress={() => setSelectedIndex((i) => Math.max(0, (i ?? 0) - 1))}
-                variant="dark"
-                size={44}
-              >
+          <SafeAreaView edges={['top']}>
+            <View style={styles.viewerHeader}>
+              <IconButton onPress={() => setViewerIndex(null)} variant="dark" size={42}>
                 <Ionicons name="chevron-back" size={20} color="#fff" />
               </IconButton>
-              <IconButton
-                onPress={() => setSelectedIndex((i) => Math.min(photos.length - 1, (i ?? 0) + 1))}
-                variant="dark"
-                size={44}
-              >
-                <Ionicons name="chevron-forward" size={20} color="#fff" />
+              <IconButton variant="dark" size={42}>
+                <Ionicons name="ellipsis-horizontal" size={20} color="#fff" />
               </IconButton>
             </View>
-          </View>
+          </SafeAreaView>
+
+          {viewer && (
+            <Image
+              source={{ uri: fullUrl(viewer.public_id) }}
+              style={styles.viewerPhoto}
+              contentFit="contain"
+              transition={200}
+            />
+          )}
+
+          <SafeAreaView edges={['bottom']}>
+            <View style={styles.viewerFooter}>
+              <View style={styles.viewerNav}>
+                <IconButton
+                  onPress={() => setViewerIndex((i) => Math.max(0, (i ?? 0) - 1))}
+                  variant="dark"
+                  size={44}
+                  style={(viewerIndex ?? 0) === 0 ? styles.navDisabled : undefined}
+                >
+                  <Ionicons name="chevron-back" size={20} color="#fff" />
+                </IconButton>
+
+                <IconButton
+                  onPress={() => viewer && handleSave(viewer)}
+                  variant="dark"
+                  size={48}
+                  style={viewer && saved.has(viewer.id) ? styles.savedBtn : undefined}
+                >
+                  <Ionicons
+                    name={viewer && saved.has(viewer.id) ? 'checkmark' : 'download-outline'}
+                    size={22}
+                    color="#fff"
+                  />
+                </IconButton>
+
+                <IconButton
+                  onPress={() => setViewerIndex((i) => Math.min(photos.length - 1, (i ?? 0) + 1))}
+                  variant="dark"
+                  size={44}
+                  style={(viewerIndex ?? 0) >= photos.length - 1 ? styles.navDisabled : undefined}
+                >
+                  <Ionicons name="chevron-forward" size={20} color="#fff" />
+                </IconButton>
+              </View>
+            </View>
+          </SafeAreaView>
         </View>
-      )}
-    </SafeAreaView>
+        <Toast message={toast.message} variant={toast.variant} />
+      </Modal>
+
+      <Toast message={toast.message} variant={toast.variant} />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.stage,
-  },
+  container: { flex: 1, backgroundColor: colors.stage },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing[4],
-    paddingTop: spacing[6],
+    paddingTop: spacing[2],
     paddingBottom: spacing[2],
   },
-  headerCenter: {
-    alignItems: 'center',
-  },
+  headerCenter: { flex: 1, alignItems: 'center' },
   eventName: {
     fontFamily: 'SpaceGrotesk',
     fontWeight: '700',
@@ -167,59 +258,31 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.55)',
     marginTop: 1,
   },
-  listContent: {
-    paddingHorizontal: spacing[3],
-    paddingBottom: spacing[8],
-  },
+  grid: { paddingHorizontal: 14, paddingTop: spacing[2] },
+  row: { gap: TILE_GAP, marginBottom: TILE_GAP },
   tile: {
     flex: 1,
-    margin: 4,
     borderRadius: radii.photo,
     overflow: 'hidden',
     backgroundColor: colors.stageSurface,
   },
-  photo: {
-    width: '100%',
-    aspectRatio: 0.85,
-  },
-  viewer: {
-    position: 'absolute',
-    inset: 0,
-    backgroundColor: colors.stage,
-    flex: 1,
-  },
+  tileImg: { width: '100%' },
+  emptyState: { flex: 1, alignItems: 'center', paddingTop: 80 },
+  emptyText: { ...textStyles.body, color: 'rgba(255,255,255,0.4)' },
+  viewerContainer: { flex: 1, backgroundColor: colors.stage },
   viewerHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     paddingHorizontal: spacing[4],
-    paddingTop: spacing[6],
+    paddingVertical: spacing[2],
   },
-  viewerPhoto: {
-    flex: 1,
-    margin: spacing[3],
-    borderRadius: radii.card,
-  },
+  viewerPhoto: { flex: 1, marginHorizontal: spacing[3], borderRadius: radii.card },
   viewerFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     paddingHorizontal: spacing[6],
-    paddingBottom: spacing[8],
-    paddingTop: spacing[3],
+    paddingVertical: spacing[4],
+    alignItems: 'flex-end',
   },
-  viewerName: {
-    fontFamily: 'HankenGrotesk',
-    fontWeight: '600',
-    fontSize: 15,
-    color: '#fff',
-  },
-  viewerTime: {
-    ...textStyles.caption,
-    color: 'rgba(255,255,255,0.5)',
-    marginTop: 2,
-  },
-  navRow: {
-    flexDirection: 'row',
-    gap: spacing[3],
-  },
+  viewerNav: { flexDirection: 'row', alignItems: 'center', gap: spacing[3] },
+  navDisabled: { opacity: 0.35 },
+  savedBtn: { backgroundColor: colors.iris },
 });

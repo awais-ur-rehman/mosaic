@@ -1,6 +1,6 @@
 import { Redirect } from 'expo-router';
-import { useAuthStore } from '@/store/auth';
 import { View, ActivityIndicator } from 'react-native';
+import { useAuthStore } from '@/store/auth';
 import { colors } from '@/theme';
 
 export default function Index() {
@@ -12,10 +12,6 @@ export default function Index() {
         <ActivityIndicator color={colors.iris} />
       </View>
     );
-  }
-
-  if (session) {
-    return <Redirect href="/(host)" />;
   }
 
   return <Redirect href="/(host)" />;
