@@ -15,7 +15,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, textStyles, spacing, radii } from '@/theme';
 import { IconButton } from '@/components/ui/IconButton';
 import { supabase } from '@/lib/supabase';
-import { getDeviceToken } from '@/lib/device-token';
 import { Ionicons } from '@expo/vector-icons';
 
 const { width: W, height: H } = Dimensions.get('window');
@@ -36,13 +35,11 @@ export default function SlideshowScreen() {
   const { data: photos = [] } = useQuery({
     queryKey: ['album-photos-all', eventId],
     queryFn: async () => {
-      const deviceToken = await getDeviceToken();
       const { data, error } = await supabase.rpc('list_album_photos', {
         p_event_id: eventId,
-        p_device_token: deviceToken,
         p_after: null,
         p_limit: 100,
-      });
+      } as any);
       if (error) throw error;
       return (data ?? []) as { id: string; public_id: string; created_at: string }[];
     },

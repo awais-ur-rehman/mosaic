@@ -16,7 +16,6 @@ async function cloudinarySign(paramsToSign: string, apiSecret: string): Promise<
 
 async function destroyCloudinaryAsset(publicId: string, cloudName: string, apiKey: string, apiSecret: string) {
   const timestamp = Math.floor(Date.now() / 1000);
-  // For authenticated assets, include type in params
   const paramsToSign = `public_id=${publicId}&timestamp=${timestamp}&type=authenticated`;
   const signature = await cloudinarySign(paramsToSign, apiSecret);
 
@@ -39,8 +38,12 @@ serve(async (req) => {
 
   try {
     const authHeader = req.headers.get('Authorization');
+    if (!authHeader) {
+      return new Response(JSON.stringify({ error: 'NOT_AUTHENTICATED' }), { status: 401, headers: CORS });
+    }
+
     const body = await req.json();
-    const { photoId, deviceToken } = body;
+    const { photoId } = body;
 
     if (!photoId) {
       return new Response(JSON.stringify({ error: 'Missing photoId' }), { status: 400, headers: CORS });
@@ -55,7 +58,15 @@ serve(async (req) => {
     const apiKey = Deno.env.get('CLOUDINARY_API_KEY')!;
     const apiSecret = Deno.env.get('CLOUDINARY_API_SECRET')!;
 
-    // Fetch the photo to get public_id
+    // Verify JWT
+    const { data: { user }, error: authError } = await supabase.auth.getUser(
+      authHeader.replace('Bearer ', '')
+    );
+    if (authError || !user) {
+      return new Response(JSON.stringify({ error: 'NOT_AUTHENTICATED' }), { status: 401, headers: CORS });
+    }
+
+    // Fetch photo
     const { data: photo, error: photoErr } = await supabase
       .from('photos')
       .select('id, public_id, guest_id, event_id')
@@ -66,34 +77,24 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: 'Photo not found' }), { status: 404, headers: CORS });
     }
 
-    // Determine who's deleting: host (authenticated) or guest (device token)
     let authorized = false;
 
-    if (authHeader) {
-      const { data: { user } } = await supabase.auth.getUser(authHeader.replace('Bearer ', ''));
-      if (user) {
-        // Verify host owns the event
-        const { data: event } = await supabase
-          .from('events')
-          .select('host_id')
-          .eq('id', photo.event_id)
-          .single();
-        authorized = event?.host_id === user.id;
-      }
-    } else if (deviceToken) {
-      // Verify device token owns the guest record
+    // Host path: user owns the event
+    const { data: event } = await supabase
+      .from('events')
+      .select('host_id, upload_close_at')
+      .eq('id', photo.event_id)
+      .single();
+
+    if (event?.host_id === user.id) {
+      authorized = true;
+    } else {
+      // Guest path: user owns the guest record that uploaded this photo
       const { data: guest } = await supabase
         .from('guests')
         .select('id')
         .eq('id', photo.guest_id)
-        .eq('device_token', deviceToken)
-        .single();
-
-      // Also check upload window is still open
-      const { data: event } = await supabase
-        .from('events')
-        .select('upload_close_at')
-        .eq('id', photo.event_id)
+        .eq('user_id', user.id)
         .single();
 
       authorized = !!guest && !!event && new Date() < new Date(event.upload_close_at);
@@ -103,10 +104,8 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: CORS });
     }
 
-    // Delete from Cloudinary first
     await destroyCloudinaryAsset(photo.public_id, cloudName, apiKey, apiSecret);
 
-    // Delete from DB (triggers decrement counters)
     const { error: delErr } = await supabase
       .from('photos')
       .delete()

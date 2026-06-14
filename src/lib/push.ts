@@ -4,7 +4,7 @@ import { supabase } from './supabase';
 // Configure in Phase 6 before store release.
 // The RPC calls are safe to make; tokens are just stored for when push is enabled.
 
-export async function registerGuestPushToken(_eventId: string, _deviceToken: string) {
+export async function registerGuestPushToken(_eventId: string) {
   // No-op until EAS + push certificates are configured
 }
 

@@ -19,7 +19,6 @@ import { IconButton } from '@/components/ui/IconButton';
 import { Toast } from '@/components/ui/Toast';
 import { useToast } from '@/hooks/useToast';
 import { supabase } from '@/lib/supabase';
-import { getDeviceToken } from '@/lib/device-token';
 import { Ionicons } from '@expo/vector-icons';
 
 const { width: SCREEN_W } = Dimensions.get('window');
@@ -69,13 +68,11 @@ export default function GuestAlbumScreen() {
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
     queryKey: ['album-photos', eventId],
     queryFn: async ({ pageParam }) => {
-      const deviceToken = await getDeviceToken();
       const { data: rows, error } = await supabase.rpc('list_album_photos', {
         p_event_id: eventId,
-        p_device_token: deviceToken,
         p_after: pageParam ?? null,
         p_limit: 50,
-      });
+      } as any);
       if (error) throw error;
       const photos = (rows ?? []) as AlbumPhoto[];
       const nextCursor = photos.length === 50 ? photos[photos.length - 1].created_at : null;

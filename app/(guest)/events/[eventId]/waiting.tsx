@@ -12,8 +12,6 @@ import { useLocalSearchParams, router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { colors, textStyles, spacing } from '@/theme';
 import { supabase } from '@/lib/supabase';
-import { getDeviceToken } from '@/lib/device-token';
-import * as SecureStore from 'expo-secure-store';
 
 const STACK_URLS: [string, string, string] = [
   'https://images.unsplash.com/photo-1511285560929-80b456fea0bc?w=420&q=70&auto=format&fit=crop',
@@ -76,14 +74,17 @@ export default function WaitingScreen() {
   const { data: myCount = 0 } = useQuery({
     queryKey: ['my-photo-count', eventId],
     queryFn: async () => {
-      const deviceToken = await getDeviceToken();
-      const guestId = await SecureStore.getItemAsync(`guest_id_${eventId}`);
-      if (!guestId) return 0;
+      const { data: guest } = await supabase
+        .from('guests')
+        .select('id')
+        .eq('event_id', eventId)
+        .maybeSingle();
+      if (!guest) return 0;
       const { count } = await supabase
         .from('photos')
         .select('*', { count: 'exact', head: true })
         .eq('event_id', eventId)
-        .eq('guest_id', guestId);
+        .eq('guest_id', guest.id);
       return count ?? 0;
     },
   });

@@ -32,7 +32,7 @@ async function xhrUpload(uri: string, sig: Record<string, string | number>): Pro
   });
 }
 
-export async function uploadGuestPhoto(uri: string, eventId: string, deviceToken: string) {
+export async function uploadGuestPhoto(uri: string, eventId: string) {
   const compressed = await ImageManipulator.manipulateAsync(
     uri,
     [{ resize: { width: MAX_DIMENSION } }],
@@ -40,7 +40,7 @@ export async function uploadGuestPhoto(uri: string, eventId: string, deviceToken
   );
 
   const { data: sig, error } = await supabase.functions.invoke('request-upload', {
-    body: { eventId, deviceToken },
+    body: { eventId },
   });
   if (error) throw new Error(`Edge function error: ${error.message}`);
   if (sig?.error) throw new Error(`Upload blocked: ${sig.error}`);

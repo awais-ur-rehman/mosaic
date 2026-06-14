@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/Button';
 import { TextInput } from '@/components/ui/TextInput';
 import { Toast } from '@/components/ui/Toast';
 import { useToast } from '@/hooks/useToast';
+import { IconButton } from '@/components/ui/IconButton';
+import { Ionicons } from '@expo/vector-icons';
 
 type Mode = 'password' | 'magic';
 
@@ -36,7 +38,7 @@ export default function SignInScreen() {
       });
       if (error) throw error;
     },
-    onSuccess: () => router.replace('/(host)'),
+    onSuccess: () => router.replace('/'),
     onError: (err: Error) => toastError(err.message),
   });
 
@@ -46,7 +48,7 @@ export default function SignInScreen() {
       const { error } = await supabase.auth.signInWithOtp({
         email: email.trim().toLowerCase(),
         options: {
-          shouldCreateUser: true,
+          shouldCreateUser: false,
           emailRedirectTo: 'mosaic://auth/callback',
         },
       });
@@ -55,7 +57,7 @@ export default function SignInScreen() {
     onSuccess: () => setSent(true),
     onError: (err: Error) => {
       const msg = err.message.includes('rate limit')
-        ? 'Too many emails sent. Wait a few minutes or switch to password sign-in.'
+        ? 'Too many emails sent. Wait a few minutes or switch to password.'
         : err.message;
       toastError(msg);
     },
@@ -72,7 +74,7 @@ export default function SignInScreen() {
           <Text style={styles.body}>
             We sent a magic link to{'\n'}
             <Text style={styles.emailHighlight}>{email}</Text>
-            {'\n\n'}Open it on this device in Gmail to sign in.
+            {'\n\n'}Open it on this device to sign in.
           </Text>
           <Button
             label="Use a different email"
@@ -92,12 +94,16 @@ export default function SignInScreen() {
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        <View style={styles.content}>
-          <Text style={styles.wordmark}>Mosaic</Text>
-          <Text style={styles.headline}>Sign in to host</Text>
-          <Text style={styles.sub}>Create and manage your wedding album.</Text>
+        <View style={styles.topBar}>
+          <IconButton onPress={() => router.back()} size={40}>
+            <Ionicons name="chevron-back" size={20} color={colors.ink} />
+          </IconButton>
+        </View>
 
-          {/* Mode toggle */}
+        <View style={styles.content}>
+          <Text style={styles.headline}>Welcome back</Text>
+          <Text style={styles.sub}>Sign in to your Mosaic account.</Text>
+
           <View style={styles.modeRow}>
             <Pressable
               style={[styles.modeBtn, mode === 'password' && styles.modeBtnActive]}
@@ -147,28 +153,17 @@ export default function SignInScreen() {
               style={styles.btn}
             />
 
-            {mode === 'password' && (
-              <Text style={styles.hint}>
-                Create your account in Supabase dashboard → Authentication → Users → Add user.
-              </Text>
-            )}
             {mode === 'magic' && (
-              <Text style={styles.hint}>Open the link on this device in Gmail.</Text>
+              <Text style={styles.hint}>Open the link on this device.</Text>
             )}
           </View>
 
-          <View style={styles.divider}>
-            <View style={styles.dividerLine} />
-            <Text style={styles.dividerText}>or</Text>
-            <View style={styles.dividerLine} />
+          <View style={styles.footer}>
+            <Text style={styles.footerText}>No account yet?</Text>
+            <Pressable onPress={() => router.replace('/(auth)/sign-up')}>
+              <Text style={styles.footerLink}> Create one</Text>
+            </Pressable>
           </View>
-
-          <Button
-            label="Continue as guest"
-            variant="secondary"
-            onPress={() => router.push('/(guest)/join')}
-          />
-          <Text style={styles.guestHint}>Join someone else's event without an account.</Text>
         </View>
       </KeyboardAvoidingView>
 
@@ -180,10 +175,15 @@ export default function SignInScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.paper },
   flex: { flex: 1 },
+  topBar: {
+    paddingHorizontal: spacing[4],
+    paddingTop: spacing[4],
+    paddingBottom: spacing[2],
+  },
   content: {
     flex: 1,
     paddingHorizontal: spacing.gutter,
-    paddingTop: spacing[14],
+    paddingTop: spacing[6],
     paddingBottom: spacing[8],
   },
   center: {
@@ -202,14 +202,6 @@ const styles = StyleSheet.create({
     marginBottom: spacing[5],
   },
   sentEmoji: { fontSize: 28 },
-  wordmark: {
-    fontFamily: 'SpaceGrotesk',
-    fontWeight: '700',
-    fontSize: 25,
-    color: colors.ink,
-    letterSpacing: -0.7,
-    marginBottom: spacing[8],
-  },
   headline: {
     fontFamily: 'SpaceGrotesk',
     fontWeight: '700',
@@ -257,21 +249,17 @@ const styles = StyleSheet.create({
     color: colors.muted,
     textAlign: 'center',
     marginTop: spacing[3],
-    lineHeight: 18,
   },
-  divider: {
+  footer: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-    marginVertical: spacing[5],
+    justifyContent: 'center',
+    marginTop: spacing[5],
   },
-  dividerLine: { flex: 1, height: 1, backgroundColor: colors.hairline },
-  dividerText: { ...textStyles.caption, color: colors.muted },
-  guestHint: {
-    ...textStyles.caption,
-    color: colors.muted,
-    textAlign: 'center',
-    marginTop: spacing[3],
+  footerText: { ...textStyles.body, color: colors.muted },
+  footerLink: {
+    ...textStyles.body,
+    color: colors.iris,
+    fontFamily: 'HankenGrotesk-SemiBold',
   },
   backBtn: { marginTop: spacing[6], width: '100%' },
   body: {

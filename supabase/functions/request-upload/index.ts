@@ -6,8 +6,6 @@ const CORS = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
-// Cloudinary signature = SHA1(sorted_params_string + api_secret)
-// NOT an HMAC — just a plain hash of the concatenated string
 async function cloudinarySign(paramsToSign: string, apiSecret: string): Promise<string> {
   const data = new TextEncoder().encode(paramsToSign + apiSecret);
   const hashBuffer = await crypto.subtle.digest('SHA-1', data);
@@ -20,12 +18,14 @@ serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
 
   try {
-    const { eventId, deviceToken } = await req.json();
-    if (!eventId || !deviceToken) {
-      return new Response(JSON.stringify({ error: 'Missing eventId or deviceToken' }), {
-        status: 400,
-        headers: { ...CORS, 'Content-Type': 'application/json' },
-      });
+    const authHeader = req.headers.get('Authorization');
+    if (!authHeader) {
+      return new Response(JSON.stringify({ error: 'NOT_AUTHENTICATED' }), { status: 401, headers: CORS });
+    }
+
+    const { eventId } = await req.json();
+    if (!eventId) {
+      return new Response(JSON.stringify({ error: 'Missing eventId' }), { status: 400, headers: CORS });
     }
 
     const supabase = createClient(
@@ -33,25 +33,28 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     );
 
+    // Verify JWT and get user
+    const { data: { user }, error: authError } = await supabase.auth.getUser(
+      authHeader.replace('Bearer ', '')
+    );
+    if (authError || !user) {
+      return new Response(JSON.stringify({ error: 'NOT_AUTHENTICATED' }), { status: 401, headers: CORS });
+    }
+
+    // Look up guest record by user_id
     const { data: guest } = await supabase
       .from('guests')
-      .select('id, photo_count, event_id')
+      .select('id, photo_count')
       .eq('event_id', eventId)
-      .eq('device_token', deviceToken)
+      .eq('user_id', user.id)
       .single();
 
     if (!guest) {
-      return new Response(JSON.stringify({ error: 'NOT_A_PARTICIPANT' }), {
-        status: 403,
-        headers: { ...CORS, 'Content-Type': 'application/json' },
-      });
+      return new Response(JSON.stringify({ error: 'NOT_A_PARTICIPANT' }), { status: 403, headers: CORS });
     }
 
     if (guest.photo_count >= 20) {
-      return new Response(JSON.stringify({ error: 'QUOTA_EXCEEDED' }), {
-        status: 403,
-        headers: { ...CORS, 'Content-Type': 'application/json' },
-      });
+      return new Response(JSON.stringify({ error: 'QUOTA_EXCEEDED' }), { status: 403, headers: CORS });
     }
 
     const { data: event } = await supabase
@@ -61,10 +64,7 @@ serve(async (req) => {
       .single();
 
     if (!event || new Date() >= new Date(event.upload_close_at)) {
-      return new Response(JSON.stringify({ error: 'UPLOADS_CLOSED' }), {
-        status: 403,
-        headers: { ...CORS, 'Content-Type': 'application/json' },
-      });
+      return new Response(JSON.stringify({ error: 'UPLOADS_CLOSED' }), { status: 403, headers: CORS });
     }
 
     const cloudName = Deno.env.get('CLOUDINARY_CLOUD_NAME')!;
@@ -75,7 +75,6 @@ serve(async (req) => {
     const publicId = crypto.randomUUID();
     const folder = `mosaic/events/${eventId}/${guest.id}`;
 
-    // Params alphabetically sorted: folder < public_id < timestamp
     const paramsToSign = `folder=${folder}&public_id=${publicId}&timestamp=${timestamp}`;
     const signature = await cloudinarySign(paramsToSign, apiSecret);
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -17,11 +17,9 @@ import { Button } from '@/components/ui/Button';
 import { IconButton } from '@/components/ui/IconButton';
 import { TextInput } from '@/components/ui/TextInput';
 import { supabase } from '@/lib/supabase';
-import { getDeviceToken } from '@/lib/device-token';
-import * as SecureStore from 'expo-secure-store';
+import { useAuthStore } from '@/store/auth';
 import { Ionicons } from '@expo/vector-icons';
 
-// Large stacked cover used on join + waiting screens
 function LargeStackedCover({ urls }: { urls: [string, string, string] }) {
   return (
     <View style={cover.container}>
@@ -58,8 +56,15 @@ const DEMO_URLS: [string, string, string] = [
 
 export default function JoinScreen() {
   const { code: codeParam } = useLocalSearchParams<{ code?: string }>();
-  const [displayName, setDisplayName] = useState('');
   const [joinCode, setJoinCode] = useState(codeParam ?? '');
+  const { session, initialized } = useAuthStore();
+
+  // Auth guard — unauthenticated users must sign in first
+  useEffect(() => {
+    if (initialized && !session) {
+      router.replace('/(auth)/welcome');
+    }
+  }, [initialized, session]);
 
   const { data: eventInfo } = useQuery({
     queryKey: ['event-by-code', joinCode],
@@ -76,28 +81,21 @@ export default function JoinScreen() {
 
   const { mutate: joinEvent, isPending } = useMutation({
     mutationFn: async () => {
-      if (!displayName.trim()) throw new Error('Enter your name to join');
       if (!eventInfo) throw new Error('Event not found');
-
-      const deviceToken = await getDeviceToken();
 
       const { data, error } = await supabase.rpc('join_event', {
         p_join_code: joinCode.trim().toLowerCase(),
-        p_display_name: displayName.trim(),
-        p_device_token: deviceToken,
-      });
+      } as any);
 
       if (error) {
         if (error.message.includes('EVENT_FULL')) throw new Error('EVENT_FULL');
         if (error.message.includes('EVENT_ENDED')) throw new Error('EVENT_ENDED');
         if (error.message.includes('EVENT_NOT_FOUND')) throw new Error('EVENT_NOT_FOUND');
+        if (error.message.includes('NOT_AUTHENTICATED')) throw new Error('NOT_AUTHENTICATED');
         throw error;
       }
 
-      const guest = data as { id: string };
-      await SecureStore.setItemAsync(`guest_id_${eventInfo.id}`, guest.id);
-      await SecureStore.setItemAsync(`guest_display_name_${eventInfo.id}`, displayName.trim());
-      return { guestId: guest.id, eventId: eventInfo.id };
+      return { eventId: eventInfo.id };
     },
     onSuccess: ({ eventId }) => {
       router.replace({ pathname: '/(guest)/events/[eventId]/upload', params: { eventId } });
@@ -109,6 +107,8 @@ export default function JoinScreen() {
         Alert.alert('Event ended', 'Uploads are closed.');
       } else if (err.message === 'EVENT_NOT_FOUND') {
         Alert.alert('Not found', "We couldn't find this event. Check the code and try again.");
+      } else if (err.message === 'NOT_AUTHENTICATED') {
+        router.replace('/(auth)/welcome');
       } else {
         Alert.alert('Error', err.message);
       }
@@ -124,6 +124,8 @@ export default function JoinScreen() {
         weekday: 'short', day: 'numeric', month: 'short',
       })
     : null;
+
+  if (!initialized || !session) return null;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -144,54 +146,38 @@ export default function JoinScreen() {
         </View>
 
         <View style={styles.content}>
-          {/* Stacked cover */}
           <LargeStackedCover urls={DEMO_URLS} />
 
-          {/* Event title or generic */}
           <Text style={styles.eventName}>
             {eventInfo ? eventInfo.name : 'Join an event'}
           </Text>
           <Text style={styles.eventSub}>
             {eventInfo
               ? `${closeDateStr} · you're invited to add photos`
-              : "Enter the code from your invite."}
+              : 'Enter the code from your invite.'}
           </Text>
 
-          {/* Code input — only show if no deep-link code */}
           {!codeParam && (
             <TextInput
               value={joinCode}
-              onChangeText={(v) => setJoinCode(v.toLowerCase())}
+              onChangeText={(v) => setJoinCode(v.toUpperCase())}
               placeholder="6-character code"
-              autoCapitalize="none"
+              autoCapitalize="characters"
               autoCorrect={false}
               style={styles.field}
             />
           )}
 
-          {/* ACTIVE — name input + join */}
           {isActive && (
             <View style={styles.joinSection}>
-              <View style={styles.nameField}>
-                <Text style={styles.nameLabel}>Your name</Text>
-                <TextInput
-                  value={displayName}
-                  onChangeText={setDisplayName}
-                  placeholder="e.g. Priya"
-                  autoFocus={!!codeParam}
-                  style={styles.namInput}
-                />
-              </View>
               <Button
                 label="Join event"
                 onPress={() => joinEvent()}
                 loading={isPending}
               />
-              <Text style={styles.noAccount}>No account needed · just a name.</Text>
             </View>
           )}
 
-          {/* FULL */}
           {isFull && (
             <View style={styles.stateCard}>
               <Text style={styles.stateTitle}>This event is full.</Text>
@@ -201,7 +187,6 @@ export default function JoinScreen() {
             </View>
           )}
 
-          {/* ENDED */}
           {hasEnded && (
             <View style={styles.endedSection}>
               <View style={styles.stateCard}>
@@ -277,23 +262,6 @@ const styles = StyleSheet.create({
   },
   field: { marginTop: spacing[6], width: '100%' },
   joinSection: { width: '100%', marginTop: spacing[6] },
-  nameField: { marginBottom: spacing[3] },
-  nameLabel: {
-    fontFamily: 'HankenGrotesk-SemiBold',
-    fontSize: 10.5,
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-    color: '#9A98A2',
-    marginBottom: spacing[2],
-    marginLeft: 2,
-  },
-  namInput: {},
-  noAccount: {
-    ...textStyles.caption,
-    color: '#9A98A2',
-    marginTop: spacing[3],
-    textAlign: 'center',
-  },
   stateCard: {
     width: '100%',
     backgroundColor: colors.surface,

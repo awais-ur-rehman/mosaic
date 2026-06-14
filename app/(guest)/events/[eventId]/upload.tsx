@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -19,10 +19,8 @@ import { IconButton } from '@/components/ui/IconButton';
 import { Toast } from '@/components/ui/Toast';
 import { useToast } from '@/hooks/useToast';
 import { supabase } from '@/lib/supabase';
-import { getDeviceToken } from '@/lib/device-token';
-import { registerGuestPushToken } from '@/lib/push';
+import { useAuthStore } from '@/store/auth';
 import { uploadGuestPhoto } from '@/lib/cloudinary-upload';
-import * as SecureStore from 'expo-secure-store';
 import { Ionicons } from '@expo/vector-icons';
 
 const MAX_PHOTOS = 20;
@@ -30,62 +28,53 @@ const MAX_PHOTOS = 20;
 export default function UploadScreen() {
   const { eventId } = useLocalSearchParams<{ eventId: string }>();
   const qc = useQueryClient();
-  const { toast, show: showToast, success: toastSuccess, error: toastError } = useToast();
+  const { toast, show: showToast, error: toastError } = useToast();
   const [uploading, setUploading] = useState(false);
-  const [pushRegistered, setPushRegistered] = useState(false);
+  const { session, initialized } = useAuthStore();
 
-  
+  // Auth guard
+  useEffect(() => {
+    if (initialized && !session) {
+      router.replace('/(auth)/welcome');
+    }
+  }, [initialized, session]);
 
-  const { data: guestData } = useQuery({
-    queryKey: ['guest-session', eventId],
+  // Resolve guest record for this event
+  const { data: guestId } = useQuery({
+    queryKey: ['guest-id', eventId, session?.user.id],
     queryFn: async () => {
-      const deviceToken = await getDeviceToken();
-
-      // Try SecureStore first (fastest)
-      let guestId = await SecureStore.getItemAsync(`guest_id_${eventId}`);
-
-      // Fallback: call get_guest_by_token RPC (guests table has no direct anon policy)
-      if (!guestId) {
-        const { data } = await supabase
-          .rpc('get_guest_by_token' as any, {
-            p_event_id: eventId,
-            p_device_token: deviceToken,
-          });
-
-        const row = Array.isArray(data) ? data[0] : data;
-        if (row?.id) {
-          guestId = row.id;
-          await SecureStore.setItemAsync(`guest_id_${eventId}`, row.id);
-        }
-      }
-
-      return { deviceToken, guestId };
+      const { data } = await supabase
+        .from('guests')
+        .select('id')
+        .eq('event_id', eventId)
+        .maybeSingle();
+      return data?.id ?? null;
     },
+    enabled: !!session,
   });
 
   const { data: myPhotos = [] } = useQuery({
-    queryKey: ['my-photos', eventId, guestData?.guestId],
+    queryKey: ['my-photos', eventId, guestId],
     queryFn: async () => {
-      if (!guestData?.guestId) return [];
+      if (!guestId) return [];
       const { data, error } = await supabase
         .from('photos')
         .select('*')
         .eq('event_id', eventId)
-        .eq('guest_id', guestData.guestId)
+        .eq('guest_id', guestId)
         .order('created_at', { ascending: true });
       if (error) throw error;
       return data;
     },
-    enabled: !!guestData?.guestId,
+    enabled: !!guestId,
     refetchOnWindowFocus: true,
   });
 
   const { mutate: deletePhoto } = useMutation({
     mutationFn: async (photoId: string) => {
-      const deviceToken = await getDeviceToken();
-      const { data, error } = await supabase.functions.invoke('delete-photo', {
-        body: { photoId, deviceToken },
-      });
+      const { error } = await supabase.rpc('delete_my_photo', {
+        p_photo_id: photoId,
+      } as any);
       if (error) throw error;
     },
     onSuccess: () => {
@@ -117,26 +106,21 @@ export default function UploadScreen() {
       quality: 1,
     });
 
-    if (result.canceled || !result.assets[0] || !guestData) return;
+    if (result.canceled || !result.assets[0]) return;
 
     setUploading(true);
     try {
-      const cloudData = await uploadGuestPhoto(
-        result.assets[0].uri,
-        eventId,
-        guestData.deviceToken
-      );
+      const cloudData = await uploadGuestPhoto(result.assets[0].uri, eventId);
 
       const { error } = await supabase.rpc('insert_photo', {
-        p_event_id:     eventId,
-        p_device_token: guestData.deviceToken,
-        p_public_id:    cloudData.public_id,
-        p_version:      cloudData.version,
-        p_format:       cloudData.format,
-        p_width:        cloudData.width,
-        p_height:       cloudData.height,
-        p_bytes:        cloudData.bytes,
-      });
+        p_event_id:  eventId,
+        p_public_id: cloudData.public_id,
+        p_version:   cloudData.version,
+        p_format:    cloudData.format,
+        p_width:     cloudData.width,
+        p_height:    cloudData.height,
+        p_bytes:     cloudData.bytes,
+      } as any);
 
       if (error) {
         if (error.message.includes('QUOTA_EXCEEDED')) {
@@ -153,12 +137,6 @@ export default function UploadScreen() {
 
       qc.invalidateQueries({ queryKey: ['my-photos', eventId] });
       showToast('Photo added');
-
-      // Register push token after first successful upload
-      if (!pushRegistered) {
-        setPushRegistered(true);
-        registerGuestPushToken(eventId, guestData.deviceToken);
-      }
     } catch (err: any) {
       const msg = err?.message ?? 'Something went wrong';
       console.error('[Upload]', msg);
@@ -173,8 +151,10 @@ export default function UploadScreen() {
   const quotaColor = left <= 0 ? colors.critical : left <= 3 ? colors.champagneDark : colors.ink;
   const quotaBg = left <= 0 ? colors.criticalTint : left <= 3 ? colors.champagneTint : colors.surface;
 
-  // Guard — no guest record means they haven't joined this event
-  if (guestData && !guestData.guestId) {
+  if (!initialized || !session) return null;
+
+  // Guest hasn't joined this event yet
+  if (guestId === null) {
     return (
       <SafeAreaView style={styles.container}>
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 }}>
@@ -199,7 +179,6 @@ export default function UploadScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Header */}
       <View style={styles.header}>
         <IconButton onPress={() => router.back()} size={40}>
           <Ionicons name="chevron-back" size={20} color={colors.ink} />
@@ -208,7 +187,6 @@ export default function UploadScreen() {
         <View style={{ width: 40 }} />
       </View>
 
-      {/* Quota pill */}
       <View style={styles.quotaRow}>
         <View style={[styles.quotaPill, { backgroundColor: quotaBg }]}>
           <Ionicons name="camera-outline" size={15} color={quotaColor} />
@@ -218,7 +196,6 @@ export default function UploadScreen() {
         </View>
       </View>
 
-      {/* Photo grid */}
       <FlatList
         data={gridData}
         numColumns={2}
@@ -260,7 +237,6 @@ export default function UploadScreen() {
         }}
       />
 
-      {/* Bottom bar */}
       <View style={styles.bottomBar}>
         <View style={styles.bottomInner}>
           <IconButton

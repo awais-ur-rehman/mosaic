@@ -7,16 +7,19 @@ export interface Database {
         Row: {
           id: string;
           display_name: string | null;
+          avatar_public_id: string | null;
           created_at: string;
         };
         Insert: {
           id: string;
           display_name?: string | null;
+          avatar_public_id?: string | null;
           created_at?: string;
         };
         Update: {
           id?: string;
           display_name?: string | null;
+          avatar_public_id?: string | null;
           created_at?: string;
         };
         Relationships: [];
@@ -73,24 +76,24 @@ export interface Database {
         Row: {
           id: string;
           event_id: string;
+          user_id: string;
           display_name: string;
-          device_token: string;
           photo_count: number;
           created_at: string;
         };
         Insert: {
           id?: string;
           event_id: string;
+          user_id: string;
           display_name: string;
-          device_token: string;
           photo_count?: number;
           created_at?: string;
         };
         Update: {
           id?: string;
           event_id?: string;
+          user_id?: string;
           display_name?: string;
-          device_token?: string;
           photo_count?: number;
           created_at?: string;
         };
@@ -166,16 +169,12 @@ export interface Database {
     Views: Record<string, never>;
     Functions: {
       join_event: {
-        Args: {
-          p_join_code: string;
-          p_display_name: string;
-          p_device_token: string;
-        };
+        Args: { p_join_code: string };
         Returns: {
           id: string;
           event_id: string;
+          user_id: string;
           display_name: string;
-          device_token: string;
           photo_count: number;
           created_at: string;
         };
@@ -194,7 +193,6 @@ export interface Database {
       list_album_photos: {
         Args: {
           p_event_id: string;
-          p_device_token: string;
           p_after?: string | null;
           p_limit?: number;
         };
@@ -213,13 +211,12 @@ export interface Database {
         }[];
       };
       delete_my_photo: {
-        Args: { p_photo_id: string; p_device_token: string };
+        Args: { p_photo_id: string };
         Returns: undefined;
       };
       register_push_token: {
         Args: {
           p_event_id: string;
-          p_device_token: string;
           p_expo_token: string;
         };
         Returns: undefined;
@@ -227,7 +224,6 @@ export interface Database {
       insert_photo: {
         Args: {
           p_event_id: string;
-          p_device_token: string;
           p_public_id: string;
           p_version: number;
           p_format: string;
