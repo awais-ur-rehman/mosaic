@@ -111,6 +111,7 @@ export interface Database {
           height: number | null;
           bytes: number | null;
           delivery_type: string;
+          note: string | null;
           created_at: string;
         };
         Insert: {
@@ -124,6 +125,7 @@ export interface Database {
           height?: number | null;
           bytes?: number | null;
           delivery_type?: string;
+          note?: string | null;
           created_at?: string;
         };
         Update: {
@@ -137,6 +139,7 @@ export interface Database {
           height?: number | null;
           bytes?: number | null;
           delivery_type?: string;
+          note?: string | null;
           created_at?: string;
         };
         Relationships: [];
@@ -207,11 +210,17 @@ export interface Database {
           height: number | null;
           bytes: number | null;
           delivery_type: string;
+          note: string | null;
           created_at: string;
+          display_name: string;
         }[];
       };
       delete_my_photo: {
         Args: { p_photo_id: string };
+        Returns: undefined;
+      };
+      update_photo_note: {
+        Args: { p_photo_id: string; p_note: string };
         Returns: undefined;
       };
       register_push_token: {
@@ -230,6 +239,7 @@ export interface Database {
           p_width: number;
           p_height: number;
           p_bytes: number;
+          p_note?: string | null;
         };
         Returns: {
           id: string;
@@ -242,6 +252,7 @@ export interface Database {
           height: number | null;
           bytes: number | null;
           delivery_type: string;
+          note: string | null;
           created_at: string;
         };
       };

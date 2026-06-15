@@ -7,14 +7,14 @@ import { colors } from '@/theme';
 
 export default function Index() {
   const { initialized, session } = useAuthStore();
-  const [profileReady, setProfileReady] = useState(false);
+  const [ready, setReady] = useState(false);
   const [hasProfile, setHasProfile] = useState(false);
 
   useEffect(() => {
     if (!initialized) return;
 
     if (!session) {
-      setProfileReady(true);
+      setReady(true);
       return;
     }
 
@@ -25,11 +25,11 @@ export default function Index() {
       .single()
       .then(({ data }) => {
         setHasProfile(!!data?.display_name);
-        setProfileReady(true);
+        setReady(true);
       });
   }, [initialized, session]);
 
-  if (!initialized || !profileReady) {
+  if (!initialized || !ready) {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.paper }}>
         <ActivityIndicator color={colors.iris} />

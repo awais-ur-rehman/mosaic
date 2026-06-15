@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -58,6 +58,7 @@ export default function JoinScreen() {
   const { code: codeParam } = useLocalSearchParams<{ code?: string }>();
   const [joinCode, setJoinCode] = useState(codeParam ?? '');
   const { session, initialized } = useAuthStore();
+  const hasAutoSubmitted = useRef(false);
 
   // Auth guard — unauthenticated users must sign in first
   useEffect(() => {
@@ -65,6 +66,24 @@ export default function JoinScreen() {
       router.replace('/(auth)/welcome');
     }
   }, [initialized, session]);
+
+  // Auto-submit when 6 chars entered and event is confirmed active
+  useEffect(() => {
+    if (
+      joinCode.length === 6 &&
+      isActive &&
+      !isPending &&
+      !hasAutoSubmitted.current
+    ) {
+      hasAutoSubmitted.current = true;
+      joinEvent();
+    }
+  }, [joinCode, isActive, isPending]);
+
+  // Reset auto-submit flag if user edits code back
+  useEffect(() => {
+    if (joinCode.length < 6) hasAutoSubmitted.current = false;
+  }, [joinCode]);
 
   const { data: eventInfo } = useQuery({
     queryKey: ['event-by-code', joinCode],
@@ -75,7 +94,7 @@ export default function JoinScreen() {
       if (error) throw error;
       return data?.[0] ?? null;
     },
-    enabled: joinCode.trim().length >= 4,
+    enabled: joinCode.length === 6,
     retry: false,
   });
 
@@ -160,10 +179,11 @@ export default function JoinScreen() {
           {!codeParam && (
             <TextInput
               value={joinCode}
-              onChangeText={(v) => setJoinCode(v.toUpperCase())}
-              placeholder="6-character code"
+              onChangeText={(v) => setJoinCode(v.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))}
+              placeholder="A1B2C3"
               autoCapitalize="characters"
               autoCorrect={false}
+              maxLength={6}
               style={styles.field}
             />
           )}

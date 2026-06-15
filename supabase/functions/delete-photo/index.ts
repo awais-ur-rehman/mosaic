@@ -16,7 +16,7 @@ async function cloudinarySign(paramsToSign: string, apiSecret: string): Promise<
 
 async function destroyCloudinaryAsset(publicId: string, cloudName: string, apiKey: string, apiSecret: string) {
   const timestamp = Math.floor(Date.now() / 1000);
-  const paramsToSign = `public_id=${publicId}&timestamp=${timestamp}&type=authenticated`;
+  const paramsToSign = `public_id=${publicId}&timestamp=${timestamp}`;
   const signature = await cloudinarySign(paramsToSign, apiSecret);
 
   const form = new FormData();
@@ -24,7 +24,6 @@ async function destroyCloudinaryAsset(publicId: string, cloudName: string, apiKe
   form.append('timestamp', String(timestamp));
   form.append('api_key', apiKey);
   form.append('signature', signature);
-  form.append('type', 'authenticated');
 
   const res = await fetch(
     `https://api.cloudinary.com/v1_1/${cloudName}/image/destroy`,
@@ -42,55 +41,54 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: 'NOT_AUTHENTICATED' }), { status: 401, headers: CORS });
     }
 
-    const body = await req.json();
-    const { photoId } = body;
-
+    const { photoId } = await req.json();
     if (!photoId) {
       return new Response(JSON.stringify({ error: 'Missing photoId' }), { status: 400, headers: CORS });
     }
 
-    const supabase = createClient(
+    // User-context client for auth check
+    const userClient = createClient(
+      Deno.env.get('SUPABASE_URL')!,
+      Deno.env.get('SUPABASE_ANON_KEY')!,
+      { global: { headers: { Authorization: authHeader } } }
+    );
+
+    // Admin client for writes + reads that bypass RLS
+    const adminClient = createClient(
       Deno.env.get('SUPABASE_URL')!,
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     );
 
-    const cloudName = Deno.env.get('CLOUDINARY_CLOUD_NAME')!;
-    const apiKey = Deno.env.get('CLOUDINARY_API_KEY')!;
-    const apiSecret = Deno.env.get('CLOUDINARY_API_SECRET')!;
-
-    // Verify JWT
-    const { data: { user }, error: authError } = await supabase.auth.getUser(
-      authHeader.replace('Bearer ', '')
-    );
+    const { data: { user }, error: authError } = await userClient.auth.getUser();
     if (authError || !user) {
       return new Response(JSON.stringify({ error: 'NOT_AUTHENTICATED' }), { status: 401, headers: CORS });
     }
 
-    // Fetch photo
-    const { data: photo, error: photoErr } = await supabase
+    // Fetch photo via admin (always readable)
+    const { data: photo } = await adminClient
       .from('photos')
       .select('id, public_id, guest_id, event_id')
       .eq('id', photoId)
       .single();
 
-    if (photoErr || !photo) {
+    if (!photo) {
       return new Response(JSON.stringify({ error: 'Photo not found' }), { status: 404, headers: CORS });
     }
 
-    let authorized = false;
-
-    // Host path: user owns the event
-    const { data: event } = await supabase
+    const { data: event } = await adminClient
       .from('events')
       .select('host_id, upload_close_at')
       .eq('id', photo.event_id)
       .single();
 
+    let authorized = false;
+
     if (event?.host_id === user.id) {
+      // Host can delete any photo from their event
       authorized = true;
     } else {
-      // Guest path: user owns the guest record that uploaded this photo
-      const { data: guest } = await supabase
+      // Guest can only delete own photo while window is open
+      const { data: guest } = await adminClient
         .from('guests')
         .select('id')
         .eq('id', photo.guest_id)
@@ -104,9 +102,13 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: CORS });
     }
 
+    const cloudName = Deno.env.get('CLOUDINARY_CLOUD_NAME')!;
+    const apiKey = Deno.env.get('CLOUDINARY_API_KEY')!;
+    const apiSecret = Deno.env.get('CLOUDINARY_API_SECRET')!;
+
     await destroyCloudinaryAsset(photo.public_id, cloudName, apiKey, apiSecret);
 
-    const { error: delErr } = await supabase
+    const { error: delErr } = await adminClient
       .from('photos')
       .delete()
       .eq('id', photoId);

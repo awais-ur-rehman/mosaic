@@ -42,8 +42,18 @@ export async function uploadGuestPhoto(uri: string, eventId: string) {
   const { data: sig, error } = await supabase.functions.invoke('request-upload', {
     body: { eventId },
   });
-  if (error) throw new Error(`Edge function error: ${error.message}`);
-  if (sig?.error) throw new Error(`Upload blocked: ${sig.error}`);
+
+  if (error) {
+    // Extract actual error code from response body (FunctionsHttpError has .context)
+    let detail = error.message;
+    try {
+      const body = await (error as any).context?.json?.();
+      if (body?.error) detail = body.error;
+    } catch { /* ignore parse failure */ }
+    throw new Error(detail);
+  }
+
+  if (sig?.error) throw new Error(sig.error);
 
   return xhrUpload(compressed.uri, sig);
 }

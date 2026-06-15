@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   View,
   Text,
@@ -16,20 +16,49 @@ import { IconButton } from '@/components/ui/IconButton';
 import { supabase } from '@/lib/supabase';
 import { Ionicons } from '@expo/vector-icons';
 
+const CLOUD = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
+
+type ModerationPhoto = {
+  id: string;
+  public_id: string;
+  guest_id: string;
+  display_name: string;
+  created_at: string;
+};
+
 export default function ModerationScreen() {
   const { eventId } = useLocalSearchParams<{ eventId: string }>();
   const qc = useQueryClient();
 
   const { data: photos = [] } = useQuery({
     queryKey: ['moderation-photos', eventId],
-    queryFn: async () => {
-      const { data, error } = await supabase
+    queryFn: async (): Promise<ModerationPhoto[]> => {
+      const { data: rawPhotos, error } = await supabase
         .from('photos')
         .select('*')
         .eq('event_id', eventId)
         .order('created_at', { ascending: true });
       if (error) throw error;
-      return data;
+
+      const guestIds = [...new Set(rawPhotos.map((p) => p.guest_id))];
+      if (guestIds.length === 0) return [];
+
+      const { data: guests } = await supabase
+        .from('guests')
+        .select('id, display_name')
+        .in('id', guestIds);
+
+      const guestMap = Object.fromEntries(
+        (guests ?? []).map((g) => [g.id, g.display_name])
+      );
+
+      return rawPhotos.map((p) => ({
+        id: p.id,
+        public_id: p.public_id,
+        guest_id: p.guest_id,
+        display_name: guestMap[p.guest_id] ?? 'Guest',
+        created_at: p.created_at,
+      }));
     },
   });
 
@@ -72,15 +101,20 @@ export default function ModerationScreen() {
       <FlashList
         data={photos}
         numColumns={2}
+        estimatedItemSize={200}
         contentContainerStyle={styles.listContent}
         renderItem={({ item }) => (
           <View style={styles.tile}>
             <Image
-              source={{ uri: `https://res.cloudinary.com/${process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME}/image/upload/c_fill,w_300,h_300,g_auto,f_auto,q_auto/${item.public_id}` }}
+              source={{ uri: `https://res.cloudinary.com/${CLOUD}/image/upload/c_fill,w_300,h_300,g_auto,f_auto,q_auto/${item.public_id}` }}
               style={styles.photo}
               contentFit="cover"
               transition={200}
             />
+            {/* Uploader name chip */}
+            <View style={styles.nameChip}>
+              <Text style={styles.nameChipText} numberOfLines={1}>{item.display_name}</Text>
+            </View>
             <Pressable
               style={styles.deleteBtn}
               onPress={() => confirmDelete(item.id)}
@@ -133,6 +167,20 @@ const styles = StyleSheet.create({
   photo: {
     width: '100%',
     aspectRatio: 0.85,
+  },
+  nameChip: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    backgroundColor: 'rgba(20,19,24,0.52)',
+  },
+  nameChipText: {
+    fontFamily: 'HankenGrotesk-SemiBold',
+    fontSize: 11.5,
+    color: '#fff',
   },
   deleteBtn: {
     position: 'absolute',

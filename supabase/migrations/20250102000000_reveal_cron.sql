@@ -1,11 +1,7 @@
--- Enable pg_cron extension (requires Supabase Pro or enabling in dashboard)
--- In Supabase: Database → Extensions → search "pg_cron" → enable
--- Then run this migration.
-
+-- Run reveal-notify edge function every 5 minutes
+-- Requires pg_cron: Database → Extensions → enable "pg_cron" in Supabase dashboard first
 create extension if not exists pg_cron schema extensions;
 
--- Run reveal-notify edge function every 5 minutes
--- The function finds events whose upload_close_at just passed and notifies participants
 select cron.schedule(
   'reveal-notify',
   '*/5 * * * *',

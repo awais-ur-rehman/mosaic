@@ -29,11 +29,13 @@ export default function SignUpScreen() {
       if (!email.trim()) throw new Error('Enter your email');
       if (password.length < 6) throw new Error('Password must be at least 6 characters');
 
-      const { error } = await supabase.auth.signUp({
+      const { data, error } = await supabase.auth.signUp({
         email: email.trim().toLowerCase(),
         password,
       });
       if (error) throw error;
+      // Email confirmation is ON — session will be null until confirmed
+      if (!data.session) throw new Error('Check your inbox to confirm your email, then sign in.');
     },
     onSuccess: () => router.replace('/(auth)/profile-setup'),
     onError: (err: Error) => toastError(err.message),

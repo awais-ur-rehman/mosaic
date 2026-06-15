@@ -1,5 +1,11 @@
 import { useEffect } from 'react';
-import { Stack, router } from 'expo-router';
+import { LogBox } from 'react-native';
+import { Stack } from 'expo-router';
+
+// Known expo-router SDK 56 + React 19 race — dev-only warning, no prod impact
+LogBox.ignoreLogs([
+  "Can't perform a React state update on a component that hasn't mounted yet",
+]);
 import { useFonts } from 'expo-font';
 import * as SplashScreen from 'expo-splash-screen';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -55,8 +61,8 @@ export default function RootLayout() {
     if (fontsLoaded) SplashScreen.hideAsync();
   }, [fontsLoaded]);
 
-  if (!fontsLoaded) return null;
-
+  // Always render Stack so expo-router navigator mounts immediately.
+  // Splash screen (preventAutoHideAsync) covers UI until fonts + auth are ready.
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>

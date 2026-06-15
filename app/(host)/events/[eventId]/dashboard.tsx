@@ -12,9 +12,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import QRCode from 'react-native-qrcode-svg';
+import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
 import { colors, textStyles, spacing, shadow, radii } from '@/theme';
 import { Button } from '@/components/ui/Button';
 import { IconButton } from '@/components/ui/IconButton';
+import { Toast } from '@/components/ui/Toast';
+import { useToast } from '@/hooks/useToast';
 import { supabase } from '@/lib/supabase';
 import { registerHostPushToken } from '@/lib/push';
 import { Ionicons } from '@expo/vector-icons';
@@ -22,6 +26,7 @@ import { Ionicons } from '@expo/vector-icons';
 export default function DashboardScreen() {
   const { eventId } = useLocalSearchParams<{ eventId: string }>();
   const pushRegistered = useRef(false);
+  const { toast, success: toastSuccess } = useToast();
 
   const { data: event, isLoading } = useQuery({
     queryKey: ['event', eventId],
@@ -49,7 +54,8 @@ export default function DashboardScreen() {
   }
 
   const isRevealed = new Date() >= new Date(event.upload_close_at);
-  const shareUrl = `https://mosaic.app/join/${event.join_code}`;
+  const joinCode = event.join_code.toUpperCase();
+  const deepLink = `https://mosaic.app/join/${event.join_code}`;
 
   const closeAt = new Date(event.upload_close_at);
   const closeDateStr = closeAt.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' });
@@ -63,9 +69,18 @@ export default function DashboardScreen() {
     ? `Reveals in ${hoursLeft > 0 ? `${hoursLeft}h ` : ''}${minsLeft}m`
     : 'Album revealed';
 
+  const handleCopyCode = async () => {
+    await Clipboard.setStringAsync(joinCode);
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    toastSuccess('Code copied');
+  };
+
   const handleShare = async () => {
     try {
-      await Share.share({ message: shareUrl, url: shareUrl });
+      await Share.share({
+        message: `Join our Mosaic album!\n\nCode: ${joinCode}\n${deepLink}`,
+        url: deepLink,
+      });
     } catch {
       Alert.alert('Error', 'Could not open share sheet');
     }
@@ -95,24 +110,33 @@ export default function DashboardScreen() {
           {closeDateStr} · closes {closeTimeStr}
         </Text>
 
-        {/* QR keepsake card */}
-        <View style={styles.qrCard}>
+        {/* Invite card */}
+        <View style={styles.inviteCard}>
+          {/* 6-digit code — primary invite method */}
+          <Text style={styles.codeLabel}>Join code</Text>
+          <Text style={styles.codeText}>{joinCode}</Text>
+
+          <Pressable style={styles.copyPill} onPress={handleCopyCode}>
+            <Ionicons name="copy-outline" size={15} color={colors.iris} />
+            <Text style={styles.copyText}>Copy code</Text>
+          </Pressable>
+
+          {/* Divider */}
+          <View style={styles.divider}>
+            <View style={styles.dividerLine} />
+            <Text style={styles.dividerText}>or scan QR</Text>
+            <View style={styles.dividerLine} />
+          </View>
+
+          {/* QR code */}
           <View style={styles.qrBox}>
             <QRCode
-              value={shareUrl}
-              size={200}
+              value={deepLink}
+              size={160}
               color={colors.ink}
               backgroundColor={colors.surface}
             />
           </View>
-          <Pressable
-            style={styles.linkPill}
-            onPress={handleShare}
-            accessibilityLabel="Copy share link"
-          >
-            <Ionicons name="link" size={15} color={colors.iris} />
-            <Text style={styles.linkText}>mosaic.app/join/{event.join_code}</Text>
-          </Pressable>
           <Text style={styles.qrHint}>Scan to join the album</Text>
         </View>
 
@@ -164,7 +188,6 @@ export default function DashboardScreen() {
           />
         </View>
 
-        {/* Moderation always accessible — host can view + remove photos any time */}
         <Button
           label={isRevealed ? 'Moderation' : 'View uploaded photos'}
           variant="ghost"
@@ -172,6 +195,8 @@ export default function DashboardScreen() {
           style={styles.modBtn}
         />
       </ScrollView>
+
+      <Toast message={toast.message} variant={toast.variant} />
     </SafeAreaView>
   );
 }
@@ -216,7 +241,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontSize: 13.5,
   },
-  qrCard: {
+  inviteCard: {
     width: '100%',
     backgroundColor: colors.surface,
     borderRadius: radii.sheet,
@@ -225,29 +250,58 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     ...shadow.medium,
   },
+  codeLabel: {
+    fontFamily: 'HankenGrotesk-SemiBold',
+    fontSize: 11,
+    letterSpacing: 2,
+    textTransform: 'uppercase',
+    color: colors.muted,
+    marginBottom: spacing[2],
+  },
+  codeText: {
+    fontFamily: 'SpaceGrotesk',
+    fontWeight: '700',
+    fontSize: 48,
+    color: colors.ink,
+    letterSpacing: 10,
+    lineHeight: 56,
+    fontVariant: ['tabular-nums'],
+  },
+  copyPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginTop: spacing[3],
+    paddingVertical: 9,
+    paddingHorizontal: 18,
+    borderRadius: radii.pill,
+    backgroundColor: colors.irisTint,
+  },
+  copyText: {
+    fontFamily: 'HankenGrotesk-SemiBold',
+    fontSize: 14,
+    color: colors.iris,
+  },
+  divider: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
+    width: '100%',
+    marginVertical: spacing[5],
+  },
+  dividerLine: { flex: 1, height: 1, backgroundColor: colors.hairline },
+  dividerText: {
+    ...textStyles.caption,
+    color: colors.muted,
+  },
   qrBox: {
-    width: 200,
-    height: 200,
+    width: 160,
+    height: 160,
     borderRadius: radii.card,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.surface,
-  },
-  linkPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    marginTop: spacing[4],
-    paddingVertical: 7,
-    paddingHorizontal: 15,
-    borderRadius: radii.pill,
-    backgroundColor: colors.paper,
-  },
-  linkText: {
-    fontFamily: 'HankenGrotesk-SemiBold',
-    fontSize: 14,
-    color: colors.ink,
   },
   qrHint: {
     ...textStyles.caption,

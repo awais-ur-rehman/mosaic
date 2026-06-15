@@ -1,30 +1,252 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import {
   View,
   Text,
   ScrollView,
   StyleSheet,
   Pressable,
-  Image,
+  Image as RNImage,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
+import { router, useFocusEffect } from 'expo-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { colors, spacing, shadow, radii, textStyles } from '@/theme';
 import { Button } from '@/components/ui/Button';
 import { StatusPill } from '@/components/ui/StatusPill';
 import { supabase } from '@/lib/supabase';
 import { useAuthStore } from '@/store/auth';
-import { Event } from '@/types/database';
 
-// Stacked-prints thumbnail — 3 photos layered with slight rotation
-function StackedThumbnail({ urls }: { urls: [string, string, string] }) {
+type HostedEvent = {
+  id: string;
+  name: string;
+  event_date: string | null;
+  upload_close_at: string;
+  guest_count: number;
+  photo_count: number;
+};
+
+type JoinedEvent = {
+  event_id: string;
+  events: {
+    id: string;
+    name: string;
+    event_date: string | null;
+    upload_close_at: string;
+    photo_count: number;
+  };
+};
+
+const FALLBACK_COVERS: [string, string, string][] = [
+  [
+    'https://images.unsplash.com/photo-1511285560929-80b456fea0bc?w=300&q=70&auto=format&fit=crop',
+    'https://images.unsplash.com/photo-1465495976277-4387d4b0b4c6?w=300&q=70&auto=format&fit=crop',
+    'https://images.unsplash.com/photo-1519225421980-715cb0215aed?w=300&q=70&auto=format&fit=crop',
+  ],
+  [
+    'https://images.unsplash.com/photo-1469371670807-013ccf25f16a?w=300&q=70&auto=format&fit=crop',
+    'https://images.unsplash.com/photo-1530103862676-de8c9debad1d?w=300&q=70&auto=format&fit=crop',
+    'https://images.unsplash.com/photo-1606800052052-a08af7148866?w=300&q=70&auto=format&fit=crop',
+  ],
+];
+
+const CLOUD = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
+
+function StackedThumbnail({ index }: { index: number }) {
+  const urls = FALLBACK_COVERS[index % FALLBACK_COVERS.length];
   return (
     <View style={thumb.container}>
-      <Image source={{ uri: urls[0] }} style={[thumb.photo, { left: 1, top: 7, transform: [{ rotate: '-9deg' }] }]} />
-      <Image source={{ uri: urls[1] }} style={[thumb.photo, { right: 1, top: 5, transform: [{ rotate: '8deg' }] }]} />
-      <Image source={{ uri: urls[2] }} style={[thumb.photo, { left: 13, top: 2, transform: [{ rotate: '-1deg' }] }]} />
+      <RNImage source={{ uri: urls[0] }} style={[thumb.photo, { left: 1, top: 7, transform: [{ rotate: '-9deg' }] }]} />
+      <RNImage source={{ uri: urls[1] }} style={[thumb.photo, { right: 1, top: 5, transform: [{ rotate: '8deg' }] }]} />
+      <RNImage source={{ uri: urls[2] }} style={[thumb.photo, { left: 13, top: 2, transform: [{ rotate: '-1deg' }] }]} />
     </View>
+  );
+}
+
+function HostedEventCard({ event, index }: { event: HostedEvent; index: number }) {
+  const isRevealed = new Date() >= new Date(event.upload_close_at);
+  const dateStr = event.event_date
+    ? new Date(event.event_date).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })
+    : null;
+
+  return (
+    <Pressable
+      style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
+      onPress={() => router.push(`/(host)/events/${event.id}/dashboard`)}
+      accessibilityRole="button"
+    >
+      <StackedThumbnail index={index} />
+      <View style={styles.cardInfo}>
+        <Text style={styles.cardName} numberOfLines={1}>{event.name}</Text>
+        <Text style={styles.cardMeta}>
+          {dateStr ? `${dateStr} · ` : ''}{event.guest_count} joined · {event.photo_count} photos
+        </Text>
+        <StatusPill status={isRevealed ? 'revealed' : 'collecting'} style={styles.cardPill} />
+      </View>
+    </Pressable>
+  );
+}
+
+function JoinedEventCard({ item, index }: { item: JoinedEvent; index: number }) {
+  const event = item.events;
+  const isRevealed = new Date() >= new Date(event.upload_close_at);
+  const dateStr = event.event_date
+    ? new Date(event.event_date).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })
+    : null;
+
+  const dest = isRevealed
+    ? { pathname: '/(guest)/events/[eventId]/album' as any, params: { eventId: event.id } }
+    : { pathname: '/(guest)/events/[eventId]/upload' as any, params: { eventId: event.id } };
+
+  return (
+    <Pressable
+      style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
+      onPress={() => router.push(dest)}
+      accessibilityRole="button"
+    >
+      <StackedThumbnail index={index} />
+      <View style={styles.cardInfo}>
+        <Text style={styles.cardName} numberOfLines={1}>{event.name}</Text>
+        <Text style={styles.cardMeta}>
+          {dateStr ? `${dateStr} · ` : ''}{event.photo_count} photos
+        </Text>
+        <View style={styles.guestBadgeRow}>
+          <StatusPill status={isRevealed ? 'revealed' : 'collecting'} style={styles.cardPill} />
+          <View style={styles.guestBadge}>
+            <Text style={styles.guestBadgeText}>Guest</Text>
+          </View>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
+export default function HomeScreen() {
+  const { user, session } = useAuthStore();
+  const qc = useQueryClient();
+
+  useFocusEffect(
+    useCallback(() => {
+      qc.invalidateQueries({ queryKey: ['hosted-events'] });
+      qc.invalidateQueries({ queryKey: ['joined-events'] });
+    }, [qc])
+  );
+
+  const { data: hostedEvents = [], isLoading: loadingHosted } = useQuery({
+    queryKey: ['hosted-events', user?.id],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('events')
+        .select('id, name, event_date, upload_close_at, guest_count, photo_count')
+        .eq('host_id', user!.id)
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      return (data ?? []) as HostedEvent[];
+    },
+    enabled: !!user,
+  });
+
+  const { data: joinedEvents = [], isLoading: loadingJoined } = useQuery({
+    queryKey: ['joined-events', user?.id],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('guests')
+        .select('event_id, events!inner(id, name, event_date, upload_close_at, photo_count)')
+        .eq('user_id', user!.id)
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      return (data ?? []) as unknown as JoinedEvent[];
+    },
+    enabled: !!user,
+  });
+
+  const { data: profile } = useQuery({
+    queryKey: ['profile', user?.id],
+    queryFn: async () => {
+      const { data } = await supabase
+        .from('profiles')
+        .select('display_name, avatar_public_id')
+        .eq('id', user!.id)
+        .single();
+      return data;
+    },
+    enabled: !!user,
+  });
+
+  const avatarUrl = profile?.avatar_public_id
+    ? `https://res.cloudinary.com/${CLOUD}/image/upload/c_fill,w_80,h_80,g_face,f_auto/${profile.avatar_public_id}`
+    : null;
+
+  const isLoading = loadingHosted || loadingJoined;
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.header}>
+        <Text style={styles.wordmark}>Mosaic</Text>
+        {user && (
+          <Pressable onPress={() => router.push('/(auth)/sign-in')}>
+            {avatarUrl ? (
+              <Image source={{ uri: avatarUrl }} style={styles.avatarImg} contentFit="cover" />
+            ) : (
+              <View style={styles.avatar}>
+                <Text style={styles.avatarInitial}>
+                  {(user.email ?? 'H')[0].toUpperCase()}
+                </Text>
+              </View>
+            )}
+          </Pressable>
+        )}
+      </View>
+
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Hosted events */}
+        {hostedEvents.length > 0 && (
+          <>
+            <Text style={styles.sectionLabel}>Your albums</Text>
+            {hostedEvents.map((event, i) => (
+              <HostedEventCard key={event.id} event={event} index={i} />
+            ))}
+          </>
+        )}
+
+        {/* Joined events */}
+        {joinedEvents.length > 0 && (
+          <>
+            <Text style={[styles.sectionLabel, hostedEvents.length > 0 && styles.sectionLabelGap]}>
+              Events you've joined
+            </Text>
+            {joinedEvents.map((item, i) => (
+              <JoinedEventCard key={item.event_id} item={item} index={i} />
+            ))}
+          </>
+        )}
+
+        {!isLoading && hostedEvents.length === 0 && joinedEvents.length === 0 && (
+          <View style={styles.empty}>
+            <Text style={styles.emptyTitle}>Nothing here yet</Text>
+            <Text style={styles.emptyBody}>
+              Create an event or join one with a code from a friend.
+            </Text>
+          </View>
+        )}
+      </ScrollView>
+
+      <View style={styles.footer}>
+        <Button
+          label="Create event"
+          onPress={() => session ? router.push('/(host)/create') : router.push('/(auth)/sign-in')}
+        />
+        <Button
+          label="Join an event"
+          variant="secondary"
+          onPress={() => router.push('/(guest)/join')}
+        />
+      </View>
+    </SafeAreaView>
   );
 }
 
@@ -45,121 +267,8 @@ const thumb = StyleSheet.create({
   },
 });
 
-const FALLBACK_COVERS: [string, string, string][] = [
-  [
-    'https://images.unsplash.com/photo-1511285560929-80b456fea0bc?w=300&q=70&auto=format&fit=crop',
-    'https://images.unsplash.com/photo-1465495976277-4387d4b0b4c6?w=300&q=70&auto=format&fit=crop',
-    'https://images.unsplash.com/photo-1519225421980-715cb0215aed?w=300&q=70&auto=format&fit=crop',
-  ],
-  [
-    'https://images.unsplash.com/photo-1469371670807-013ccf25f16a?w=300&q=70&auto=format&fit=crop',
-    'https://images.unsplash.com/photo-1530103862676-de8c9debad1d?w=300&q=70&auto=format&fit=crop',
-    'https://images.unsplash.com/photo-1606800052052-a08af7148866?w=300&q=70&auto=format&fit=crop',
-  ],
-];
-
-function EventCard({ event, index }: { event: Event; index: number }) {
-  const isRevealed = new Date() >= new Date(event.upload_close_at);
-  const covers = FALLBACK_COVERS[index % FALLBACK_COVERS.length];
-
-  const dateStr = event.event_date
-    ? new Date(event.event_date).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })
-    : null;
-
-  return (
-    <Pressable
-      style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
-      onPress={() => router.push(`/(host)/events/${event.id}/dashboard`)}
-      accessibilityRole="button"
-    >
-      <StackedThumbnail urls={covers} />
-      <View style={styles.cardInfo}>
-        <Text style={styles.cardName} numberOfLines={1}>{event.name}</Text>
-        <Text style={styles.cardMeta}>
-          {dateStr ? `${dateStr} · ` : ''}{event.guest_count} joined · {event.photo_count} photos
-        </Text>
-        <StatusPill status={isRevealed ? 'revealed' : 'collecting'} style={styles.cardPill} />
-      </View>
-    </Pressable>
-  );
-}
-
-export default function HomeScreen() {
-  const { user, session } = useAuthStore();
-
-  const { data: events = [], isLoading } = useQuery({
-    queryKey: ['events', user?.id],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from('events')
-        .select('*')
-        .eq('host_id', user!.id)
-        .order('created_at', { ascending: false });
-      if (error) throw error;
-      return data;
-    },
-    enabled: !!user,
-  });
-
-  return (
-    <SafeAreaView style={styles.container}>
-      {/* Header */}
-      <View style={styles.header}>
-        <Text style={styles.wordmark}>Mosaic</Text>
-        {user && (
-          <Pressable onPress={() => router.push('/(auth)/sign-in')}>
-            <View style={styles.avatar}>
-              <Text style={styles.avatarInitial}>
-                {(user.email ?? 'H')[0].toUpperCase()}
-              </Text>
-            </View>
-          </Pressable>
-        )}
-      </View>
-
-      {/* Event list */}
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        <Text style={styles.sectionLabel}>Your albums</Text>
-
-        {events.map((event, i) => (
-          <EventCard key={event.id} event={event} index={i} />
-        ))}
-
-        {!isLoading && events.length === 0 && (
-          <View style={styles.empty}>
-            <Text style={styles.emptyTitle}>No albums yet</Text>
-            <Text style={styles.emptyBody}>
-              Create your first event and share the QR code with your guests.
-            </Text>
-          </View>
-        )}
-      </ScrollView>
-
-      {/* Bottom actions */}
-      <View style={styles.footer}>
-        <Button
-          label="Create event"
-          onPress={() => session ? router.push('/(host)/create') : router.push('/(auth)/sign-in')}
-        />
-        <Button
-          label="Join an event"
-          variant="secondary"
-          onPress={() => router.push('/(guest)/join')}
-        />
-      </View>
-    </SafeAreaView>
-  );
-}
-
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.paper,
-  },
+  container: { flex: 1, backgroundColor: colors.paper },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -184,6 +293,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     ...shadow.soft,
   },
+  avatarImg: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    ...shadow.soft,
+  },
   avatarInitial: {
     fontFamily: 'HankenGrotesk-SemiBold',
     fontSize: 16,
@@ -204,6 +319,7 @@ const styles = StyleSheet.create({
     marginBottom: spacing[3],
     marginLeft: 4,
   },
+  sectionLabelGap: { marginTop: spacing[5] },
   card: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -232,6 +348,18 @@ const styles = StyleSheet.create({
     marginTop: 3,
   },
   cardPill: { marginTop: 9 },
+  guestBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 9 },
+  guestBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.pill,
+    backgroundColor: colors.champagneTint,
+  },
+  guestBadgeText: {
+    fontFamily: 'HankenGrotesk-SemiBold',
+    fontSize: 11,
+    color: colors.champagneDark,
+  },
   empty: {
     alignItems: 'center',
     paddingTop: spacing[14],

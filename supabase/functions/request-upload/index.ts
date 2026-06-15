@@ -28,26 +28,25 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: 'Missing eventId' }), { status: 400, headers: CORS });
     }
 
-    const supabase = createClient(
+    // Single user-context client — JWT forwarded directly, auth.uid() correct in RLS
+    const client = createClient(
       Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+      Deno.env.get('SUPABASE_ANON_KEY')!,
+      { global: { headers: { Authorization: authHeader } } }
     );
 
-    // Verify JWT and get user
-    const { data: { user }, error: authError } = await supabase.auth.getUser(
-      authHeader.replace('Bearer ', '')
-    );
+    // Verify user from JWT
+    const { data: { user }, error: authError } = await client.auth.getUser();
     if (authError || !user) {
       return new Response(JSON.stringify({ error: 'NOT_AUTHENTICATED' }), { status: 401, headers: CORS });
     }
 
-    // Look up guest record by user_id
-    const { data: guest } = await supabase
+    // Guest lookup — guests_self_read RLS filters to current user automatically
+    const { data: guest } = await client
       .from('guests')
       .select('id, photo_count')
       .eq('event_id', eventId)
-      .eq('user_id', user.id)
-      .single();
+      .maybeSingle();
 
     if (!guest) {
       return new Response(JSON.stringify({ error: 'NOT_A_PARTICIPANT' }), { status: 403, headers: CORS });
@@ -57,13 +56,18 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: 'QUOTA_EXCEEDED' }), { status: 403, headers: CORS });
     }
 
-    const { data: event } = await supabase
+    // Event lookup — events_guest_read RLS allows guests to read their events
+    const { data: event } = await client
       .from('events')
       .select('upload_close_at')
       .eq('id', eventId)
-      .single();
+      .maybeSingle();
 
-    if (!event || new Date() >= new Date(event.upload_close_at)) {
+    if (!event) {
+      return new Response(JSON.stringify({ error: 'EVENT_NOT_FOUND' }), { status: 404, headers: CORS });
+    }
+
+    if (new Date() >= new Date(event.upload_close_at)) {
       return new Response(JSON.stringify({ error: 'UPLOADS_CLOSED' }), { status: 403, headers: CORS });
     }
 
