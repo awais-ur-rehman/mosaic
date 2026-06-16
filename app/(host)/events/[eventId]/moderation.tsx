@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import {
   View,
   Text,
@@ -33,30 +33,17 @@ export default function ModerationScreen() {
   const { data: photos = [] } = useQuery({
     queryKey: ['moderation-photos', eventId],
     queryFn: async (): Promise<ModerationPhoto[]> => {
-      const { data: rawPhotos, error } = await supabase
+      const { data, error } = await supabase
         .from('photos')
-        .select('*')
+        .select('id, public_id, guest_id, created_at, guests!inner(display_name)')
         .eq('event_id', eventId)
         .order('created_at', { ascending: true });
       if (error) throw error;
-
-      const guestIds = [...new Set(rawPhotos.map((p) => p.guest_id))];
-      if (guestIds.length === 0) return [];
-
-      const { data: guests } = await supabase
-        .from('guests')
-        .select('id, display_name')
-        .in('id', guestIds);
-
-      const guestMap = Object.fromEntries(
-        (guests ?? []).map((g) => [g.id, g.display_name])
-      );
-
-      return rawPhotos.map((p) => ({
+      return (data ?? []).map((p: any) => ({
         id: p.id,
         public_id: p.public_id,
         guest_id: p.guest_id,
-        display_name: guestMap[p.guest_id] ?? 'Guest',
+        display_name: p.guests?.display_name ?? 'Guest',
         created_at: p.created_at,
       }));
     },
@@ -79,12 +66,33 @@ export default function ModerationScreen() {
     onError: (err: Error) => Alert.alert('Error', err.message),
   });
 
-  const confirmDelete = (photoId: string) => {
+  const confirmDelete = useCallback((photoId: string) => {
     Alert.alert('Remove photo', 'Remove this photo from the album?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Remove', style: 'destructive', onPress: () => deletePhoto(photoId) },
     ]);
-  };
+  }, [deletePhoto]);
+
+  const renderItem = useCallback(({ item }: { item: ModerationPhoto }) => (
+    <View style={styles.tile}>
+      <Image
+        source={{ uri: `https://res.cloudinary.com/${CLOUD}/image/upload/c_fill,w_300,h_300,g_auto,f_auto,q_auto/${item.public_id}` }}
+        style={styles.photo}
+        contentFit="cover"
+        transition={200}
+      />
+      <View style={styles.nameChip}>
+        <Text style={styles.nameChipText} numberOfLines={1}>{item.display_name}</Text>
+      </View>
+      <Pressable
+        style={styles.deleteBtn}
+        onPress={() => confirmDelete(item.id)}
+        hitSlop={8}
+      >
+        <Ionicons name="close" size={15} color="#fff" />
+      </Pressable>
+    </View>
+  ), [confirmDelete]);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -101,29 +109,8 @@ export default function ModerationScreen() {
       <FlashList
         data={photos}
         numColumns={2}
-        estimatedItemSize={200}
         contentContainerStyle={styles.listContent}
-        renderItem={({ item }) => (
-          <View style={styles.tile}>
-            <Image
-              source={{ uri: `https://res.cloudinary.com/${CLOUD}/image/upload/c_fill,w_300,h_300,g_auto,f_auto,q_auto/${item.public_id}` }}
-              style={styles.photo}
-              contentFit="cover"
-              transition={200}
-            />
-            {/* Uploader name chip */}
-            <View style={styles.nameChip}>
-              <Text style={styles.nameChipText} numberOfLines={1}>{item.display_name}</Text>
-            </View>
-            <Pressable
-              style={styles.deleteBtn}
-              onPress={() => confirmDelete(item.id)}
-              hitSlop={8}
-            >
-              <Ionicons name="close" size={15} color="#fff" />
-            </Pressable>
-          </View>
-        )}
+        renderItem={renderItem}
         keyExtractor={(item) => item.id}
       />
     </SafeAreaView>

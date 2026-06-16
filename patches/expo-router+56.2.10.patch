@@ -1,0 +1,29 @@
+diff --git a/node_modules/expo-router/.DS_Store b/node_modules/expo-router/.DS_Store
+new file mode 100644
+index 0000000..333e77d
+Binary files /dev/null and b/node_modules/expo-router/.DS_Store differ
+diff --git a/node_modules/expo-router/build/fork/useLinking.native.js b/node_modules/expo-router/build/fork/useLinking.native.js
+index 9f0c48a..62c567c 100644
+--- a/node_modules/expo-router/build/fork/useLinking.native.js
++++ b/node_modules/expo-router/build/fork/useLinking.native.js
+@@ -114,6 +114,11 @@ function useLinking(ref, { enabled = true, prefixes, filter, config, getInitialU
+         const path = (0, extractPathFromURL_1.extractExpoPathFromURL)(prefixesRef.current, url);
+         return path !== undefined ? getStateFromPathRef.current(path, configRef.current) : undefined;
+     }, []);
++    const mountedRef = (0, react_1.useRef)(false);
++    (0, react_1.useEffect)(() => {
++        mountedRef.current = true;
++        return () => { mountedRef.current = false; };
++    }, []);
+     const getInitialState = (0, react_1.useCallback)(() => {
+         let state;
+         if (enabledRef.current) {
+@@ -122,7 +127,7 @@ function useLinking(ref, { enabled = true, prefixes, filter, config, getInitialU
+                 if (typeof url !== 'string') {
+                     return url.then((url) => {
+                         const state = getStateFromURL(url);
+-                        if (typeof url === 'string') {
++                        if (typeof url === 'string' && mountedRef.current) {
+                             // If the link were handled, it gets cleared in NavigationContainer
+                             onUnhandledLinking((0, extractPathFromURL_1.extractExpoPathFromURL)(prefixes, url));
+                         }

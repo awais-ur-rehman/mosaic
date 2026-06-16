@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -47,27 +47,32 @@ export default function DashboardScreen() {
       pushRegistered.current = true;
       registerHostPushToken(eventId);
     }
+  }, [event, eventId]);
+
+  const derived = useMemo(() => {
+    if (!event) return null;
+    const closeAt = new Date(event.upload_close_at);
+    const now = new Date();
+    const diffMs = closeAt.getTime() - now.getTime();
+    const hoursLeft = Math.floor(diffMs / 3600000);
+    const minsLeft = Math.floor((diffMs % 3600000) / 60000);
+    return {
+      isRevealed: diffMs <= 0,
+      joinCode: event.join_code.toUpperCase(),
+      deepLink: `https://mosaic.app/join/${event.join_code}`,
+      closeDateStr: closeAt.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' }),
+      closeTimeStr: closeAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
+      revealLabel: diffMs > 0
+        ? `Reveals in ${hoursLeft > 0 ? `${hoursLeft}h ` : ''}${minsLeft}m`
+        : 'Album revealed',
+    };
   }, [event]);
 
-  if (isLoading || !event) {
+  if (isLoading || !event || !derived) {
     return <SafeAreaView style={styles.container} />;
   }
 
-  const isRevealed = new Date() >= new Date(event.upload_close_at);
-  const joinCode = event.join_code.toUpperCase();
-  const deepLink = `https://mosaic.app/join/${event.join_code}`;
-
-  const closeAt = new Date(event.upload_close_at);
-  const closeDateStr = closeAt.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' });
-  const closeTimeStr = closeAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-
-  const now = new Date();
-  const diffMs = closeAt.getTime() - now.getTime();
-  const hoursLeft = Math.floor(diffMs / 3600000);
-  const minsLeft = Math.floor((diffMs % 3600000) / 60000);
-  const revealLabel = diffMs > 0
-    ? `Reveals in ${hoursLeft > 0 ? `${hoursLeft}h ` : ''}${minsLeft}m`
-    : 'Album revealed';
+  const { isRevealed, joinCode, deepLink, closeDateStr, closeTimeStr, revealLabel } = derived;
 
   const handleCopyCode = async () => {
     await Clipboard.setStringAsync(joinCode);

@@ -113,9 +113,9 @@ export default function SlideshowScreen() {
         <View style={{ width: 42 }} />
       </SafeAreaView>
 
-      {/* Progress bar */}
+      {/* Progress bar — max 30 segments to avoid rendering hundreds of views */}
       <View style={styles.progressTrack}>
-        {photos.map((_, i) => (
+        {photos.slice(0, 30).map((_, i) => (
           <View
             key={i}
             style={[

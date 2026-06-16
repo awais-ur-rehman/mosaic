@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -52,7 +52,7 @@ const FALLBACK_COVERS: [string, string, string][] = [
 
 const CLOUD = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
 
-function StackedThumbnail({ index }: { index: number }) {
+const StackedThumbnail = React.memo(function StackedThumbnail({ index }: { index: number }) {
   const urls = FALLBACK_COVERS[index % FALLBACK_COVERS.length];
   return (
     <View style={thumb.container}>
@@ -61,9 +61,9 @@ function StackedThumbnail({ index }: { index: number }) {
       <RNImage source={{ uri: urls[2] }} style={[thumb.photo, { left: 13, top: 2, transform: [{ rotate: '-1deg' }] }]} />
     </View>
   );
-}
+});
 
-function HostedEventCard({ event, index }: { event: HostedEvent; index: number }) {
+const HostedEventCard = React.memo(function HostedEventCard({ event, index }: { event: HostedEvent; index: number }) {
   const isRevealed = new Date() >= new Date(event.upload_close_at);
   const dateStr = event.event_date
     ? new Date(event.event_date).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })
@@ -85,9 +85,9 @@ function HostedEventCard({ event, index }: { event: HostedEvent; index: number }
       </View>
     </Pressable>
   );
-}
+});
 
-function JoinedEventCard({ item, index }: { item: JoinedEvent; index: number }) {
+const JoinedEventCard = React.memo(function JoinedEventCard({ item, index }: { item: JoinedEvent; index: number }) {
   const event = item.events;
   const isRevealed = new Date() >= new Date(event.upload_close_at);
   const dateStr = event.event_date
@@ -119,7 +119,7 @@ function JoinedEventCard({ item, index }: { item: JoinedEvent; index: number }) 
       </View>
     </Pressable>
   );
-}
+});
 
 export default function HomeScreen() {
   const { user, session } = useAuthStore();
@@ -144,6 +144,7 @@ export default function HomeScreen() {
       return (data ?? []) as HostedEvent[];
     },
     enabled: !!user,
+    staleTime: 30_000,
   });
 
   const { data: joinedEvents = [], isLoading: loadingJoined } = useQuery({
@@ -158,6 +159,7 @@ export default function HomeScreen() {
       return (data ?? []) as unknown as JoinedEvent[];
     },
     enabled: !!user,
+    staleTime: 30_000,
   });
 
   const { data: profile } = useQuery({
@@ -171,11 +173,15 @@ export default function HomeScreen() {
       return data;
     },
     enabled: !!user,
+    staleTime: 5 * 60_000,
   });
 
-  const avatarUrl = profile?.avatar_public_id
-    ? `https://res.cloudinary.com/${CLOUD}/image/upload/c_fill,w_80,h_80,g_face,f_auto/${profile.avatar_public_id}`
-    : null;
+  const avatarUrl = useMemo(
+    () => profile?.avatar_public_id
+      ? `https://res.cloudinary.com/${CLOUD}/image/upload/c_fill,w_80,h_80,g_face,f_auto/${profile.avatar_public_id}`
+      : null,
+    [profile?.avatar_public_id]
+  );
 
   const isLoading = loadingHosted || loadingJoined;
 

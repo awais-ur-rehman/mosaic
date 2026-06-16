@@ -105,12 +105,14 @@ export default function WaitingScreen() {
 
   // Floating seal animation
   useEffect(() => {
-    Animated.loop(
+    const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(floatAnim, { toValue: -5, duration: 1700, useNativeDriver: true }),
         Animated.timing(floatAnim, { toValue: 0, duration: 1700, useNativeDriver: true }),
       ])
-    ).start();
+    );
+    loop.start();
+    return () => loop.stop();
   }, []);
 
   return (

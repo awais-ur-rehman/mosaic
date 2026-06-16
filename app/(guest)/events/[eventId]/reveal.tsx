@@ -76,19 +76,17 @@ export default function RevealScreen() {
   const [showEnter, setShowEnter] = useState(false);
 
   useEffect(() => {
-    // Shimmer loop on seal
-    Animated.loop(
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const shimmerLoop = Animated.loop(
       Animated.sequence([
         Animated.timing(shimmer, { toValue: 1, duration: 550, useNativeDriver: true }),
         Animated.timing(shimmer, { toValue: 0, duration: 550, useNativeDriver: true }),
       ])
-    ).start();
+    );
+    shimmerLoop.start();
 
-    // t=250ms: seal scale up slightly
-    // t=250+1150ms: seal shrinks + disappears, bg darkens, cascade starts
-    setTimeout(() => {
+    timers.push(setTimeout(() => {
       Animated.parallel([
-        // Seal: scale up to 1.05 at 15% then shrink/fade
         Animated.sequence([
           Animated.timing(sealScale, { toValue: 1.05, duration: 170, useNativeDriver: true }),
           Animated.timing(sealScale, { toValue: 1.0, duration: 345, useNativeDriver: true }),
@@ -98,31 +96,28 @@ export default function RevealScreen() {
           Animated.delay(690),
           Animated.timing(sealOpacity, { toValue: 0, duration: 460, useNativeDriver: true }),
         ]),
-        // Background darkens at 1.2s total
         Animated.sequence([
           Animated.delay(950),
           Animated.timing(bgDarken, { toValue: 1, duration: 850, useNativeDriver: true }),
         ]),
       ]).start();
 
-      // Show cascade photos at t=1.5s
-      setTimeout(() => setShowCascade(true), 1250);
-
-      // Haptic at reveal
-      setTimeout(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success), 1400);
-
-      // Headline at t=2.4s
-      setTimeout(() => {
+      timers.push(setTimeout(() => setShowCascade(true), 1250));
+      timers.push(setTimeout(() => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success), 1400));
+      timers.push(setTimeout(() => {
         setShowHeadline(true);
         Animated.parallel([
           Animated.timing(headlineAnim, { toValue: 1, duration: 700, useNativeDriver: true }),
           Animated.timing(headlineTranslate, { toValue: 0, duration: 700, useNativeDriver: true }),
         ]).start();
-      }, 2150);
+      }, 2150));
+      timers.push(setTimeout(() => setShowEnter(true), 2450));
+    }, 250));
 
-      // Enter button at t=2.7s
-      setTimeout(() => setShowEnter(true), 2450);
-    }, 250);
+    return () => {
+      shimmerLoop.stop();
+      timers.forEach(clearTimeout);
+    };
   }, []);
 
   const shimmerOpacity = shimmer.interpolate({ inputRange: [0, 1], outputRange: [0.35, 0.95] });
