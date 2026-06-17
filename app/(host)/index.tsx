@@ -190,7 +190,7 @@ export default function HomeScreen() {
       <View style={styles.header}>
         <Text style={styles.wordmark}>Mosaic</Text>
         {user && (
-          <Pressable onPress={() => router.push('/(auth)/sign-in')}>
+          <Pressable onPress={() => router.push('/(auth)/profile')}>
             {avatarUrl ? (
               <Image source={{ uri: avatarUrl }} style={styles.avatarImg} contentFit="cover" />
             ) : (
